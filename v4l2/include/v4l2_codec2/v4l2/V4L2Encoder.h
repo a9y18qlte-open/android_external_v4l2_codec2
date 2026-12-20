@@ -24,6 +24,7 @@ struct BitstreamBuffer;
 struct VideoFramePlane;
 class V4L2Device;
 class V4L2Queue;
+class V4L2ReadableBuffer;
 
 class V4L2Encoder : public VideoEncoder {
 public:
@@ -125,6 +126,9 @@ private:
     // Dequeue an output buffer containing the encoded bitstream from the device output queue.
     // Returns whether the operation was successful.
     bool dequeueOutputBuffer();
+    // Copy |size| bytes of the dequeued device allocated |buffer| to a new output block.
+    bool copyOutputBuffer(const V4L2ReadableBuffer& buffer, size_t size,
+                          std::unique_ptr<BitstreamBuffer>* bitstreamBuffer);
 
     // Create input buffers on the V4L2 device input queue.
     bool createInputBuffers();
@@ -154,6 +158,9 @@ private:
     std::optional<VideoFrameLayout> mInputLayout;
     // Required output buffer byte size.
     uint32_t mOutputBufferSize = 0;
+    // Whether the output queue uses device allocated buffers, copied to output blocks once
+    // dequeued. Needed by devices that can't take new output buffers after streaming started.
+    bool mOutputMMap = false;
 
     // How often we want to request the V4L2 device to create a key frame.
     uint32_t mKeyFramePeriod = 0;
