@@ -8,6 +8,9 @@
 #include <v4l2_codec2/v4l2/V4L2Encoder.h>
 
 #include <stdint.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <optional>
 #include <vector>
 
@@ -795,8 +798,14 @@ bool V4L2Encoder::enqueueInputBuffer(std::unique_ptr<InputFrame> frame) {
         // right interface, including any necessary validation and potential alignment.
         buffer->setPlaneDataOffset(0, planes[0].mOffset);
         bytesUsed += planes[0].mOffset;
+        size_t planeSize = std::max(bytesUsed, mInputLayout->mPlanes[0].mSize);
+        off_t bufferSize = lseek(fds[0], 0, SEEK_END);
+        if (bufferSize > 0) {
+            planeSize = std::min(planeSize, static_cast<size_t>(bufferSize));
+            planeSize = std::max(planeSize, bytesUsed);
+        }
         // Workaround: filling length should not be needed. This is a bug of videobuf2 library.
-        buffer->setPlaneSize(0, bytesUsed);
+        buffer->setPlaneSize(0, planeSize);
         buffer->setPlaneBytesUsed(0, bytesUsed);
         // We only have one memory plane so we shall submit only one FD. The others are duplicates
         // of the first one anyway.
