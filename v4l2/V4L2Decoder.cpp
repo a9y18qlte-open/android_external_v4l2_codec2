@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <vector>
 
+#include <android/hardware/graphics/common/1.0/types.h>
 #include <base/bind.h>
 #include <base/files/scoped_file.h>
 #include <base/memory/ptr_util.h>
@@ -25,11 +26,19 @@
 #include <v4l2_codec2/common/HEVCNalParser.h>
 #include <v4l2_codec2/plugin_store/DmabufHelpers.h>
 
+using android::hardware::graphics::common::V1_0::BufferUsage;
+
 namespace android {
 namespace {
 
 // Extra buffers for transmitting in the whole video pipeline.
 constexpr size_t kNumExtraOutputBuffers = 4;
+
+// Private control of the venus driver: decode into protected memory.
+constexpr uint32_t kCidVenusSecure = V4L2_CTRL_CLASS_MPEG | 0x2018;
+
+// The size that is announced to the driver for protected input.
+constexpr ui::Size kSecureInputSize(1920, 1088);
 
 bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
     C2ReadView view = input.map().get();
@@ -147,6 +156,14 @@ bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
         return false;
     }
 
+    // This has to be set before any buffer is allocated. Never go on without it, a driver
+    // without the control would decode the protected input as a normal session.
+    if (mIsSecure &&
+        !mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(kCidVenusSecure, 1)})) {
+        ALOGE("Device does not support secure decoding.");
+        return false;
+    }
+
     if (!tryV4L2DecoderCmd(false)) {
         ALOGE("Device does not support flushing (V4L2_DEC_CMD_STOP)");
         return false;
@@ -201,8 +218,10 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
         return false;
     }
 
-    // Setup the input format.
-    auto format = mInputQueue->setFormat(inputPixelFormat, ui::Size(), inputBufferSize, 0);
+    // Setup the input format. An invalid size can end up as the largest size of the driver, whose
+    // input buffers are too large for protected memory. The real size comes with the DRC event.
+    const ui::Size size = mIsSecure ? kSecureInputSize : ui::Size();
+    auto format = mInputQueue->setFormat(inputPixelFormat, size, inputBufferSize, 0);
     if (!format) {
         ALOGE("Failed to call IOCTL to set input format.");
         return false;
@@ -230,6 +249,13 @@ bool V4L2Decoder::setupInitialOutput() {
         return false;
     }
 
+    // The format of the output queue is allowed to be unknown until the stream header is parsed.
+    if (!getFormatInfo()) {
+        ALOGI("No output buffers before the first resolution change event");
+        mNoInitialOutput = true;
+        return true;
+    }
+
     if (!startOutputQueue(1, V4L2_MEMORY_DMABUF)) {
         ALOGE("Failed to start initialy output queue");
         return false;
@@ -241,10 +267,16 @@ bool V4L2Decoder::setupInitialOutput() {
         return false;
     }
 
+    // A secure session only takes protected buffers, and those cannot be read by the CPU, which
+    // the encoder usage asks for.
+    const uint32_t eosUsage =
+            mIsSecure ? static_cast<uint32_t>(BufferUsage::VIDEO_DECODER) |
+                                GraphicBuffer::USAGE_PROTECTED
+                      : GraphicBuffer::USAGE_HW_VIDEO_ENCODER;
     mInitialEosBuffer =
             new GraphicBuffer(mCodedSize.getWidth(), mCodedSize.getHeight(),
                               static_cast<PixelFormat>(HalPixelFormat::YCBCR_420_888),
-                              GraphicBuffer::USAGE_HW_VIDEO_ENCODER, "V4L2DecodeComponent");
+                              eosUsage, "V4L2DecodeComponent");
 
     if (mInitialEosBuffer->initCheck() != NO_ERROR) {
         return false;
@@ -366,7 +398,7 @@ void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB 
     // To determine if the DRC is pending, the access to the frame data is
     // required. It's not possible to access the frame directly for the secure
     // playback, so this check must be skipped. b/279834186
-    if (!mIsSecure && mInitialEosBuffer && !mPendingDRC)
+    if (!mIsSecure && (mInitialEosBuffer || mNoInitialOutput) && !mPendingDRC)
         mPendingDRC = waitForDRC(buffer->dmabuf, mCodec);
 
     mDecodeRequests.push(DecodeRequest(std::move(buffer), std::move(decodeCb)));
@@ -429,7 +461,7 @@ void V4L2Decoder::pumpDecodeRequest() {
             // whenever draining is finished. (EOS frame cannot be dequeued).
             // This is likely to happen in the event of that the first resolution
             // change event wasn't dequeued before the drain request.
-            if (!mOutputQueue->isStreaming()) {
+            if (!mOutputQueue->isStreaming() && !(mNoInitialOutput && !mPendingDRC)) {
                 ALOGV("Wait for output queue to start streaming");
                 return;
             }
@@ -445,7 +477,7 @@ void V4L2Decoder::pumpDecodeRequest() {
             // may trigger config from host side.
             // Drain can only be finished if we are sure there was no stream = no
             // single frame in the stack.
-            if (mInitialEosBuffer && !mPendingDRC) {
+            if ((mInitialEosBuffer || mNoInitialOutput) && !mPendingDRC) {
                 ALOGV("Terminate drain, because there was no stream");
                 mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(std::move(request.decodeCb),
                                                                   VideoDecoder::DecodeStatus::kOk));
@@ -673,6 +705,8 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
         if (bytesUsed > 0) {
             ALOGV("Send output frame(bitstreamId=%d) to client", bitstreamId);
             frame->setBitstreamId(bitstreamId);
+            // The venus driver only knows the visible area once the first frame is decoded.
+            mVisibleRect = getVisibleRect(mCodedSize);
             frame->setVisibleRect(mVisibleRect);
             mOutputCb.Run(std::move(frame));
         } else {
@@ -743,6 +777,7 @@ bool V4L2Decoder::changeResolution() {
     if (mInitialEosBuffer) {
         mInitialEosBuffer = nullptr;
     }
+    mNoInitialOutput = false;
 
     if (!startOutputQueue(mMinNumOutputBuffers, V4L2_MEMORY_DMABUF)) {
         ALOGE("Failed to start output queue during DRC.");

@@ -6,6 +6,7 @@
 #define LOG_TAG "V4L2PluginStore"
 
 #include <inttypes.h>
+#include <unistd.h>
 
 #include <map>
 #include <memory>
@@ -14,6 +15,7 @@
 #include <C2AllocatorGralloc.h>
 #include <C2BqBufferPriv.h>
 #include <C2BufferPriv.h>
+#include <C2DmaBufAllocator.h>
 #include <log/log.h>
 
 #include <v4l2_codec2/plugin_store/V4L2AllocatorId.h>
@@ -38,6 +40,23 @@ const std::unique_ptr<VendorAllocatorLoader>& getAllocatorLoader() {
     return *sAllocatorLoader;
 }
 
+// The heap for encrypted video that was decrypted by the TEE, only in the qcom kernel.
+static constexpr char kQcomBitstreamHeap[] = "qcom,cp-bitstream";
+static constexpr char kQcomBitstreamHeapPath[] = "/dev/dma_heap/qcom,cp-bitstream";
+
+// Allocates every buffer from |heapName|, whatever the usage is.
+static C2Allocator* createDmaBufAllocator(C2Allocator::id_t allocatorId, const char* heapName) {
+    auto allocator = std::make_unique<C2DmaBufAllocator>(allocatorId);
+    allocator->setUsageMapper(
+            [heapName](C2MemoryUsage, size_t, C2String* name, unsigned* flags) {
+                *name = heapName;
+                *flags = 0;
+                return C2_OK;
+            },
+            0, C2MemoryUsage::READ_PROTECTED | C2MemoryUsage::WRITE_PROTECTED, getpagesize());
+    return allocator.release();
+}
+
 C2Allocator* createAllocator(C2Allocator::id_t allocatorId) {
     ALOGV("%s(allocatorId=%d)", __func__, allocatorId);
 
@@ -45,6 +64,11 @@ C2Allocator* createAllocator(C2Allocator::id_t allocatorId) {
     if (allocatorLoader != nullptr) {
         ALOGD("%s(): Create C2Allocator (id=%u) from VendorAllocatorLoader", __func__, allocatorId);
         return allocatorLoader->createAllocator(allocatorId);
+    }
+
+    if (allocatorId == V4L2AllocatorId::SECURE_LINEAR &&
+        access(kQcomBitstreamHeapPath, F_OK) == 0) {
+        return createDmaBufAllocator(allocatorId, kQcomBitstreamHeap);
     }
 
     ALOGI("%s(): Fallback to create C2AllocatorGralloc(id=%u)", __func__, allocatorId);

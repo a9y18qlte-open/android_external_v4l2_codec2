@@ -112,6 +112,9 @@ private:
 
     // Contains the initial EOS buffer, until DRC event is dequeued.
     sp<GraphicBuffer> mInitialEosBuffer;
+    // The driver does not accept output buffers before it parsed the stream header, so there is no
+    // initial EOS buffer. True until DRC event is dequeued.
+    bool mNoInitialOutput = false;
 
     std::queue<DecodeRequest> mDecodeRequests;
     std::map<int32_t, DecodeCB> mPendingDecodeCbs;

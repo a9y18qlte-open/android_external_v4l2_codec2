@@ -44,6 +44,9 @@ private:
     static C2R MaxInputBufferSizeCalculator(bool mayBlock,
                                             C2P<C2StreamMaxBufferSizeInfo::input>& me,
                                             const C2P<C2StreamPictureSizeInfo::output>& size);
+    static C2R MaxSecureInputBufferSizeCalculator(bool mayBlock,
+                                                  C2P<C2StreamMaxBufferSizeInfo::input>& me,
+                                                  const C2P<C2StreamPictureSizeInfo::output>& size);
 
     template <typename T>
     static C2R DefaultColorAspectsSetter(bool mayBlock, C2P<T>& def);

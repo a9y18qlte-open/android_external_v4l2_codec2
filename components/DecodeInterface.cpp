@@ -29,6 +29,9 @@ constexpr size_t k4KArea = 3840 * 2160;
 constexpr size_t kInputBufferSizeFor1080p = 16 * 1024 * 1024;  // 16MB
 // Input bitstream buffer size for up to 4k streams.
 constexpr size_t kInputBufferSizeFor4K = 4 * kInputBufferSizeFor1080p;
+// The same for protected memory, which is scarce.
+constexpr size_t kSecureInputBufferSizeFor1080p = 2 * 1024 * 1024;
+constexpr size_t kSecureInputBufferSizeFor4K = 4 * kSecureInputBufferSizeFor1080p;
 
 size_t calculateInputBufferSize(size_t area) {
     if (area > k4KArea) {
@@ -101,6 +104,19 @@ C2R DecodeInterface::MaxInputBufferSizeCalculator(
         bool /* mayBlock */, C2P<C2StreamMaxBufferSizeInfo::input>& me,
         const C2P<C2StreamPictureSizeInfo::output>& size) {
     size_t calculatedSize = calculateInputBufferSize(size.v.width * size.v.height);
+
+    if (me.v.value < calculatedSize) me.set().value = calculatedSize;
+
+    return C2R::Ok();
+}
+
+// static
+C2R DecodeInterface::MaxSecureInputBufferSizeCalculator(
+        bool /* mayBlock */, C2P<C2StreamMaxBufferSizeInfo::input>& me,
+        const C2P<C2StreamPictureSizeInfo::output>& size) {
+    size_t calculatedSize = size.v.width * size.v.height > k1080pArea
+                                    ? kSecureInputBufferSizeFor4K
+                                    : kSecureInputBufferSizeFor1080p;
 
     if (me.v.value < calculatedSize) me.set().value = calculatedSize;
 
@@ -328,23 +344,29 @@ DecodeInterface::DecodeInterface(const std::string& name,
                          .withSetter(SizeSetter)
                          .build());
 
+    bool secureMode = name.find(".secure") != std::string::npos;
+
     addParameter(
             DefineParam(mMaxInputSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
-                    .withDefault(new C2StreamMaxBufferSizeInfo::input(0u, kInputBufferSizeFor1080p))
+                    .withDefault(new C2StreamMaxBufferSizeInfo::input(
+                            0u, secureMode ? kSecureInputBufferSizeFor1080p
+                                           : kInputBufferSizeFor1080p))
                     .withFields({
                             C2F(mMaxInputSize, value).any(),
                     })
                     .withSetter(InputSizeSetter)
-                    .calculatedAs(MaxInputBufferSizeCalculator, mSize)
+                    .calculatedAs(secureMode ? MaxSecureInputBufferSizeCalculator
+                                             : MaxInputBufferSizeCalculator,
+                                  mSize)
                     .build());
 
-    bool secureMode = name.find(".secure") != std::string::npos;
     const C2Allocator::id_t inputAllocators[] = {secureMode ? V4L2AllocatorId::SECURE_LINEAR
                                                             : C2AllocatorStore::DEFAULT_LINEAR};
 
     const C2Allocator::id_t outputAllocators[] = {C2PlatformAllocatorStore::GRALLOC};
-    const C2Allocator::id_t surfaceAllocator =
-            secureMode ? V4L2AllocatorId::SECURE_GRAPHIC : C2PlatformAllocatorStore::BUFFERQUEUE;
+    // The framework replaces this one with the allocator of the AIDL HAL. It is the only one that
+    // can send buffers to a surface there, and it passes the protected usage on to gralloc.
+    const C2Allocator::id_t surfaceAllocator = C2PlatformAllocatorStore::BUFFERQUEUE;
     const C2BlockPool::local_id_t outputBlockPools[] = {C2BlockPool::BASIC_GRAPHIC};
 
     addParameter(
