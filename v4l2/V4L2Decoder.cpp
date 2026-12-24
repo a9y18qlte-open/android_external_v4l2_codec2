@@ -37,8 +37,9 @@ constexpr size_t kNumExtraOutputBuffers = 4;
 // Private control of the venus driver: decode into protected memory.
 constexpr uint32_t kCidVenusSecure = V4L2_CTRL_CLASS_MPEG | 0x2018;
 
-// The size that is announced to the driver for protected input.
-constexpr ui::Size kSecureInputSize(1920, 1088);
+// The size that is announced to the driver until it has parsed the stream.
+constexpr ui::Size kInitialInputSize(1920, 1088);
+
 
 bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
     C2ReadView view = input.map().get();
@@ -218,10 +219,10 @@ bool V4L2Decoder::setupInputFormat(const uint32_t inputPixelFormat, const size_t
         return false;
     }
 
-    // Setup the input format. An invalid size can end up as the largest size of the driver, whose
-    // input buffers are too large for protected memory. The real size comes with the DRC event.
-    const ui::Size size = mIsSecure ? kSecureInputSize : ui::Size();
-    auto format = mInputQueue->setFormat(inputPixelFormat, size, inputBufferSize, 0);
+    // Setup the input format. An invalid size can end up as the largest size of the driver, which
+    // can be more than the hardware is able to decode in real time, and needs input buffers that
+    // are too large for protected memory. The real size comes with the DRC event.
+    auto format = mInputQueue->setFormat(inputPixelFormat, kInitialInputSize, inputBufferSize, 0);
     if (!format) {
         ALOGE("Failed to call IOCTL to set input format.");
         return false;
