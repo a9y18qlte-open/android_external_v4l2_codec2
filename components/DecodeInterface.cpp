@@ -10,6 +10,7 @@
 #include <C2PlatformSupport.h>
 #include <SimpleC2Interface.h>
 #include <android/hardware/graphics/common/1.0/types.h>
+#include <cutils/properties.h>
 #include <log/log.h>
 #include <media/stagefright/foundation/MediaDefs.h>
 
@@ -29,9 +30,10 @@ constexpr size_t k4KArea = 3840 * 2160;
 constexpr size_t kInputBufferSizeFor1080p = 16 * 1024 * 1024;  // 16MB
 // Input bitstream buffer size for up to 4k streams.
 constexpr size_t kInputBufferSizeFor4K = 4 * kInputBufferSizeFor1080p;
-// The same for protected memory, which is scarce.
-constexpr size_t kSecureInputBufferSizeFor1080p = 2 * 1024 * 1024;
-constexpr size_t kSecureInputBufferSizeFor4K = 4 * kSecureInputBufferSizeFor1080p;
+// The same for protected memory, which is scarce, and for drivers with a lower limit. All sixteen
+// input buffers are backed by memory, that is 1GB for 4k with the sizes above.
+constexpr size_t kSmallInputBufferSizeFor1080p = 2 * 1024 * 1024;
+constexpr size_t kSmallInputBufferSizeFor4K = 4 * kSmallInputBufferSizeFor1080p;
 
 size_t calculateInputBufferSize(size_t area) {
     if (area > k4KArea) {
@@ -111,12 +113,12 @@ C2R DecodeInterface::MaxInputBufferSizeCalculator(
 }
 
 // static
-C2R DecodeInterface::MaxSecureInputBufferSizeCalculator(
+C2R DecodeInterface::MaxSmallInputBufferSizeCalculator(
         bool /* mayBlock */, C2P<C2StreamMaxBufferSizeInfo::input>& me,
         const C2P<C2StreamPictureSizeInfo::output>& size) {
     size_t calculatedSize = size.v.width * size.v.height > k1080pArea
-                                    ? kSecureInputBufferSizeFor4K
-                                    : kSecureInputBufferSizeFor1080p;
+                                    ? kSmallInputBufferSizeFor4K
+                                    : kSmallInputBufferSizeFor1080p;
 
     if (me.v.value < calculatedSize) me.set().value = calculatedSize;
 
@@ -345,17 +347,20 @@ DecodeInterface::DecodeInterface(const std::string& name,
                          .build());
 
     bool secureMode = name.find(".secure") != std::string::npos;
+    bool smallInput =
+            secureMode ||
+            property_get_bool("ro.vendor.v4l2_codec2.decoder.small_input_buffers", false);
 
     addParameter(
             DefineParam(mMaxInputSize, C2_PARAMKEY_INPUT_MAX_BUFFER_SIZE)
                     .withDefault(new C2StreamMaxBufferSizeInfo::input(
-                            0u, secureMode ? kSecureInputBufferSizeFor1080p
+                            0u, smallInput ? kSmallInputBufferSizeFor1080p
                                            : kInputBufferSizeFor1080p))
                     .withFields({
                             C2F(mMaxInputSize, value).any(),
                     })
                     .withSetter(InputSizeSetter)
-                    .calculatedAs(secureMode ? MaxSecureInputBufferSizeCalculator
+                    .calculatedAs(smallInput ? MaxSmallInputBufferSizeCalculator
                                              : MaxInputBufferSizeCalculator,
                                   mSize)
                     .build());

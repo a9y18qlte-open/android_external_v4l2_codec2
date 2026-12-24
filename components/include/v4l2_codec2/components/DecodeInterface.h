@@ -44,7 +44,7 @@ private:
     static C2R MaxInputBufferSizeCalculator(bool mayBlock,
                                             C2P<C2StreamMaxBufferSizeInfo::input>& me,
                                             const C2P<C2StreamPictureSizeInfo::output>& size);
-    static C2R MaxSecureInputBufferSizeCalculator(bool mayBlock,
+    static C2R MaxSmallInputBufferSizeCalculator(bool mayBlock,
                                                   C2P<C2StreamMaxBufferSizeInfo::input>& me,
                                                   const C2P<C2StreamPictureSizeInfo::output>& size);
 
