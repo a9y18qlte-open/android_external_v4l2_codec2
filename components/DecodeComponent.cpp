@@ -198,7 +198,16 @@ std::unique_ptr<VideoFramePool> DecodeComponent::getVideoFramePool(const ui::Siz
     auto poolId = mIntfImpl->getBlockPoolId();
     ALOGI("Using C2BlockPool ID = %" PRIu64 " for allocating output buffers", poolId);
     std::shared_ptr<C2BlockPool> blockPool;
-    auto status = GetCodec2BlockPool(poolId, std::move(sharedThis), &blockPool);
+    c2_status_t status;
+    if (poolId == C2BlockPool::BASIC_GRAPHIC) {
+        // This is the one that clients without a surface get, unless the pool mask of the framework
+        // has the gralloc bit. It allocates a new buffer for each frame, but the V4L2 queue needs a
+        // fixed set of buffers.
+        status = CreateCodec2BlockPool(C2PlatformAllocatorStore::GRALLOC, std::move(sharedThis),
+                                       &blockPool);
+    } else {
+        status = GetCodec2BlockPool(poolId, std::move(sharedThis), &blockPool);
+    }
     if (status != C2_OK) {
         ALOGE("Graphic block allocator is invalid: %d", status);
         reportError(status);
@@ -429,10 +438,10 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
         // can be extracted directly from VP9 bitstream. Ignore CSD if it was passed.
         reportWorkIfFinished(bitstreamId);
         return;
-    } else if ((!mIsSecure && mIntfImpl->getVideoCodec() == VideoCodec::H264) ||
-               mIntfImpl->getVideoCodec() == VideoCodec::HEVC) {
-        // Try to parse color aspects from bitstream for CSD work of non-secure H264 codec or HEVC
-        // codec (HEVC will only be CENCv3 which is parseable for secure).
+    } else if (!mIsSecure && (mIntfImpl->getVideoCodec() == VideoCodec::H264 ||
+                              mIntfImpl->getVideoCodec() == VideoCodec::HEVC)) {
+        // Try to parse color aspects from bitstream for CSD work of non-secure H264 or HEVC. The
+        // input of secure codecs is in protected memory, no matter if it is encrypted.
         C2StreamColorAspectsInfo::input codedAspects = {0u};
         if (parseCodedColorAspects(linearBlock, mIntfImpl->getVideoCodec(), &codedAspects)) {
             std::vector<std::unique_ptr<C2SettingResult>> failures;

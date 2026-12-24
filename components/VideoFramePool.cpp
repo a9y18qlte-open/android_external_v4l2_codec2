@@ -74,7 +74,11 @@ std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool&
     case V4L2AllocatorId::SECURE_LINEAR: {
         std::shared_ptr<_C2BlockPoolData> blockPoolData =
                 _C2BlockFactory::GetGraphicBlockPoolData(block);
-        if (blockPoolData->getType() != _C2BlockPoolData::TYPE_BUFFERPOOL) {
+        // The pools of the AIDL HAL keep their buffers, so the dmabuf identifies them.
+        if (blockPoolData && blockPoolData->getType() == _C2BlockPoolData::TYPE_BUFFERPOOL2) {
+            return android::getDmabufId(block.handle()->data[0]);
+        }
+        if (!blockPoolData || blockPoolData->getType() != _C2BlockPoolData::TYPE_BUFFERPOOL) {
             ALOGE("Obtained C2GraphicBlock is not bufferpool-backed.");
             return std::nullopt;
         }
