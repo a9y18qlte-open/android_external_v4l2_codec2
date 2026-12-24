@@ -36,6 +36,7 @@
 #include <base/thread_annotations.h>
 #include <utils/Log.h>
 
+#include <v4l2_codec2/common/Common.h>
 #include <v4l2_codec2/common/Fourcc.h>
 #include <v4l2_codec2/common/VideoPixelFormat.h>
 
@@ -62,6 +63,15 @@ bool isValidPixFmtForCodec(VideoCodec codec, uint32_t pixFmt) {
     case V4L2_PIX_FMT_AV1:
     case V4L2_PIX_FMT_AV1_FRAME:
         return codec == VideoCodec::AV1;
+        break;
+    case V4L2_PIX_FMT_MPEG2:
+        return codec == VideoCodec::MPEG2;
+        break;
+    case V4L2_PIX_FMT_MPEG4:
+        return codec == VideoCodec::MPEG4;
+        break;
+    case V4L2_PIX_FMT_H263:
+        return codec == VideoCodec::H263;
         break;
     default:
         ALOGV("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());
@@ -1318,6 +1328,12 @@ uint32_t V4L2Device::c2ProfileToV4L2PixFmt(C2Config::profile_t profile, bool sli
         } else {
             return V4L2_PIX_FMT_AV1;
         }
+    } else if (isValidProfileForCodec(VideoCodec::MPEG2, profile)) {
+        return V4L2_PIX_FMT_MPEG2;
+    } else if (isValidProfileForCodec(VideoCodec::MPEG4, profile)) {
+        return V4L2_PIX_FMT_MPEG4;
+    } else if (isValidProfileForCodec(VideoCodec::H263, profile)) {
+        return V4L2_PIX_FMT_H263;
     } else {
         ALOGE("Unknown profile: %s", profileToString(profile));
         return 0;
@@ -1580,6 +1596,12 @@ uint32_t V4L2Device::videoCodecToPixFmt(VideoCodec codec) {
         return V4L2_PIX_FMT_HEVC;
     case VideoCodec::AV1:
         return V4L2_PIX_FMT_AV1;
+    case VideoCodec::MPEG2:
+        return V4L2_PIX_FMT_MPEG2;
+    case VideoCodec::MPEG4:
+        return V4L2_PIX_FMT_MPEG4;
+    case VideoCodec::H263:
+        return V4L2_PIX_FMT_H263;
     }
 }
 
@@ -1678,6 +1700,22 @@ std::vector<C2Config::level_t> V4L2Device::queryC2Levels(uint32_t pixFmt) {
                       C2Config::LEVEL_AV1_6_2, C2Config::LEVEL_AV1_6_3, C2Config::LEVEL_AV1_7,
                       C2Config::LEVEL_AV1_7_1, C2Config::LEVEL_AV1_7_2, C2Config::LEVEL_AV1_7_3};
         }
+        break;
+    // There are no controls for the levels and profiles of the older codecs that drivers agree on.
+    case V4L2_PIX_FMT_MPEG2:
+        levels = {C2Config::LEVEL_MP2V_LOW, C2Config::LEVEL_MP2V_MAIN,
+                  C2Config::LEVEL_MP2V_HIGH_1440, C2Config::LEVEL_MP2V_HIGH};
+        break;
+    case V4L2_PIX_FMT_MPEG4:
+        levels = {C2Config::LEVEL_MP4V_0, C2Config::LEVEL_MP4V_0B, C2Config::LEVEL_MP4V_1,
+                  C2Config::LEVEL_MP4V_2, C2Config::LEVEL_MP4V_3,  C2Config::LEVEL_MP4V_3B,
+                  C2Config::LEVEL_MP4V_4, C2Config::LEVEL_MP4V_4A, C2Config::LEVEL_MP4V_5,
+                  C2Config::LEVEL_MP4V_6};
+        break;
+    case V4L2_PIX_FMT_H263:
+        levels = {C2Config::LEVEL_H263_10, C2Config::LEVEL_H263_20, C2Config::LEVEL_H263_30,
+                  C2Config::LEVEL_H263_40, C2Config::LEVEL_H263_45, C2Config::LEVEL_H263_50,
+                  C2Config::LEVEL_H263_60, C2Config::LEVEL_H263_70};
         break;
     default:
         ALOGE("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());
@@ -1780,6 +1818,15 @@ std::vector<C2Config::profile_t> V4L2Device::queryC2Profiles(uint32_t pixFmt) {
             ALOGW("Driver doesn't support QUERY AV1 profiles, use default values, Profile0");
             profiles = {C2Config::PROFILE_AV1_0};
         }
+        break;
+    case V4L2_PIX_FMT_MPEG2:
+        profiles = {C2Config::PROFILE_MP2V_SIMPLE, C2Config::PROFILE_MP2V_MAIN};
+        break;
+    case V4L2_PIX_FMT_MPEG4:
+        profiles = {C2Config::PROFILE_MP4V_SIMPLE, C2Config::PROFILE_MP4V_ADVANCED_SIMPLE};
+        break;
+    case V4L2_PIX_FMT_H263:
+        profiles = {C2Config::PROFILE_H263_BASELINE};
         break;
     default:
         ALOGE("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());

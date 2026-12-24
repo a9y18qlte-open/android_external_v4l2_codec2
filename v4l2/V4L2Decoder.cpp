@@ -130,6 +130,19 @@ bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec
     case VideoCodec::AV1:
         // This is not easily checked and is not breaking to ignore
         break;
+    case VideoCodec::MPEG2:
+    case VideoCodec::MPEG4: {
+        // The codec specific data has no picture, whose start code follows the headers.
+        const uint8_t pictureStartCode = *codec == VideoCodec::MPEG2 ? 0x00 : 0xb6;
+        for (size_t i = 0; i + 3 < view.capacity(); i++) {
+            if (pos[i] == 0 && pos[i + 1] == 0 && pos[i + 2] == 1 && pos[i + 3] == pictureStartCode)
+                return true;
+        }
+        break;
+    }
+    case VideoCodec::H263:
+        // There is no codec specific data.
+        return true;
     }
 
     return false;

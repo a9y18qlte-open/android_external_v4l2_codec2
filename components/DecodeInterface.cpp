@@ -176,6 +176,15 @@ DecodeInterface::DecodeInterface(const std::string& name,
         case VideoCodec::AV1:
             profiles = {C2Config::PROFILE_AV1_0};
             break;
+        case VideoCodec::MPEG2:
+            profiles = {C2Config::PROFILE_MP2V_SIMPLE, C2Config::PROFILE_MP2V_MAIN};
+            break;
+        case VideoCodec::MPEG4:
+            profiles = {C2Config::PROFILE_MP4V_SIMPLE, C2Config::PROFILE_MP4V_ADVANCED_SIMPLE};
+            break;
+        case VideoCodec::H263:
+            profiles = {C2Config::PROFILE_H263_BASELINE};
+            break;
         }
     }
 
@@ -226,6 +235,21 @@ DecodeInterface::DecodeInterface(const std::string& name,
                       C2Config::LEVEL_AV1_5_3, C2Config::LEVEL_AV1_6,   C2Config::LEVEL_AV1_6_1,
                       C2Config::LEVEL_AV1_6_2, C2Config::LEVEL_AV1_6_3, C2Config::LEVEL_AV1_7,
                       C2Config::LEVEL_AV1_7_1, C2Config::LEVEL_AV1_7_2, C2Config::LEVEL_AV1_7_3};
+            break;
+        case VideoCodec::MPEG2:
+            levels = {C2Config::LEVEL_MP2V_LOW, C2Config::LEVEL_MP2V_MAIN,
+                      C2Config::LEVEL_MP2V_HIGH_1440, C2Config::LEVEL_MP2V_HIGH};
+            break;
+        case VideoCodec::MPEG4:
+            levels = {C2Config::LEVEL_MP4V_0, C2Config::LEVEL_MP4V_0B, C2Config::LEVEL_MP4V_1,
+                      C2Config::LEVEL_MP4V_2, C2Config::LEVEL_MP4V_3,  C2Config::LEVEL_MP4V_3B,
+                      C2Config::LEVEL_MP4V_4, C2Config::LEVEL_MP4V_4A, C2Config::LEVEL_MP4V_5,
+                      C2Config::LEVEL_MP4V_6};
+            break;
+        case VideoCodec::H263:
+            levels = {C2Config::LEVEL_H263_10, C2Config::LEVEL_H263_20, C2Config::LEVEL_H263_30,
+                      C2Config::LEVEL_H263_40, C2Config::LEVEL_H263_45, C2Config::LEVEL_H263_50,
+                      C2Config::LEVEL_H263_60, C2Config::LEVEL_H263_70};
             break;
         }
     }
@@ -281,6 +305,42 @@ DecodeInterface::DecodeInterface(const std::string& name,
 
     case VideoCodec::AV1:
         inputMime = MEDIA_MIMETYPE_VIDEO_AV1;
+        addParameter(DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                             .withDefault(new C2StreamProfileLevelInfo::input(
+                                     0u, static_cast<C2Config::profile_t>(defaultProfile),
+                                     static_cast<C2Config::level_t>(defaultLevel)))
+                             .withFields({C2F(mProfileLevel, profile).oneOf(profiles),
+                                          C2F(mProfileLevel, level).oneOf(levels)})
+                             .withSetter(ProfileLevelSetter)
+                             .build());
+        break;
+
+    case VideoCodec::MPEG2:
+        inputMime = MEDIA_MIMETYPE_VIDEO_MPEG2;
+        addParameter(DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                             .withDefault(new C2StreamProfileLevelInfo::input(
+                                     0u, static_cast<C2Config::profile_t>(defaultProfile),
+                                     static_cast<C2Config::level_t>(defaultLevel)))
+                             .withFields({C2F(mProfileLevel, profile).oneOf(profiles),
+                                          C2F(mProfileLevel, level).oneOf(levels)})
+                             .withSetter(ProfileLevelSetter)
+                             .build());
+        break;
+
+    case VideoCodec::MPEG4:
+        inputMime = MEDIA_MIMETYPE_VIDEO_MPEG4;
+        addParameter(DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                             .withDefault(new C2StreamProfileLevelInfo::input(
+                                     0u, static_cast<C2Config::profile_t>(defaultProfile),
+                                     static_cast<C2Config::level_t>(defaultLevel)))
+                             .withFields({C2F(mProfileLevel, profile).oneOf(profiles),
+                                          C2F(mProfileLevel, level).oneOf(levels)})
+                             .withSetter(ProfileLevelSetter)
+                             .build());
+        break;
+
+    case VideoCodec::H263:
+        inputMime = MEDIA_MIMETYPE_VIDEO_H263;
         addParameter(DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
                              .withDefault(new C2StreamProfileLevelInfo::input(
                                      0u, static_cast<C2Config::profile_t>(defaultProfile),
@@ -502,6 +562,13 @@ uint32_t DecodeInterface::getOutputDelay(VideoCodec codec) {
         // Reference: TOTAL_REFS_PER_FRAME at
         // https://aomediacodec.github.io/av1-spec/#symbols-and-abbreviated-terms
         return 8;
+    case VideoCodec::MPEG2:
+    case VideoCodec::MPEG4:
+        // At most two reference frames, and B-frames are shown before the later one. Leave some
+        // room for the frames that the hardware works on.
+        return 4;
+    case VideoCodec::H263:
+        return 3;
     }
 }
 

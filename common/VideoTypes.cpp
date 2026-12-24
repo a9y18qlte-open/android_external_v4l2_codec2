@@ -23,6 +23,12 @@ const char* VideoCodecToString(VideoCodec codec) {
         return "HEVC";
     case VideoCodec::AV1:
         return "AV1";
+    case VideoCodec::MPEG2:
+        return "MPEG2";
+    case VideoCodec::MPEG4:
+        return "MPEG4";
+    case VideoCodec::H263:
+        return "H263";
     }
 }
 
@@ -82,6 +88,16 @@ const char* profileToString(C2Config::profile_t profile) {
         return "av1 profile 1";
     case C2Config::PROFILE_AV1_2:
         return "av1 profile 2";
+    case C2Config::PROFILE_MP2V_SIMPLE:
+        return "mpeg2 simple";
+    case C2Config::PROFILE_MP2V_MAIN:
+        return "mpeg2 main";
+    case C2Config::PROFILE_MP4V_SIMPLE:
+        return "mpeg4 simple";
+    case C2Config::PROFILE_MP4V_ADVANCED_SIMPLE:
+        return "mpeg4 advanced simple";
+    case C2Config::PROFILE_H263_BASELINE:
+        return "h263 baseline";
     default:
         return "unknown";
     }
