@@ -16,6 +16,7 @@
 
 #include <v4l2_codec2/common/Common.h>
 #include <v4l2_codec2/common/EncodeHelpers.h>
+#include <v4l2_codec2/common/VideoTypes.h>
 
 namespace media {
 class V4L2Device;
@@ -52,6 +53,7 @@ public:
     float getFramerate() const { return mFrameRate->value; }
 
     // Request changing the framerate to the specified value.
+    VideoCodec getVideoCodec() const { return mVideoCodec; }
     void setFramerate(uint32_t framerate) { mFrameRate->value = framerate; }
 
 protected:
@@ -67,6 +69,13 @@ protected:
                                      const C2P<C2StreamFrameRateInfo::output>& frameRate,
                                      const C2P<C2StreamBitrateInfo::output>& bitrate);
 
+    // The setter of the codecs whose level only depends on the limits in a table.
+    template <VideoCodec codec>
+    static C2R ProfileLevelSetter(bool mayBlock, C2P<C2StreamProfileLevelInfo::output>& info,
+                                  const C2P<C2StreamPictureSizeInfo::input>& videosize,
+                                  const C2P<C2StreamFrameRateInfo::output>& frameRate,
+                                  const C2P<C2StreamBitrateInfo::output>& bitrate);
+
     static C2R SizeSetter(bool mayBlock, C2P<C2StreamPictureSizeInfo::input>& videoSize);
 
     static C2R IntraRefreshPeriodSetter(bool mayBlock,
@@ -75,6 +84,9 @@ protected:
     // Recorded lowest configured level
     // Is static for the need to use H264ProfileLevelSetter as a setter
     static C2Config::level_t lowestConfigLevel;
+
+    // The codec of the output stream.
+    VideoCodec mVideoCodec;
 
     // Constant parameters
 

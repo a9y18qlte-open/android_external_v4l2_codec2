@@ -17,8 +17,10 @@ public:
     // Any picture that decoding can start from: BLA, IDR and CRA.
     static constexpr uint8_t kFirstIRAPType = 16;  // BLA_W_LP
     static constexpr uint8_t kLastIRAPType = 21;   // CRA_NUT
-    // Type of a SPS NAL unit.
+    // Types of the parameter set NAL units.
+    static constexpr uint8_t kVPSType = 32;
     static constexpr uint8_t kSPSType = 33;
+    static constexpr uint8_t kPPSType = 34;
 
     HEVCNalParser(const uint8_t* data, size_t length);
     ~HEVCNalParser() = default;

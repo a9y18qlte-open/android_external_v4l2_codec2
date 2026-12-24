@@ -41,6 +41,62 @@ constexpr uint32_t kDefaultBitrate = 64000;
 // The maximal output bitrate in bits per second. It's the max bitrate of AVC Level4.1.
 // TODO: increase this in the future for supporting higher level/resolution encoding.
 constexpr uint32_t kMaxBitrate = 50000000;
+
+// The limits of a level, in luma samples and bits per second.
+struct LevelLimits {
+    C2Config::level_t level;
+    float maxSampleRate;
+    uint64_t maxPictureSize;
+    uint32_t maxBitrate;
+};
+
+// Main tier, see tables A.8 and A.9 of H.265.
+constexpr LevelLimits kHEVCLimits[] = {
+        {C2Config::LEVEL_HEVC_MAIN_1, 552960, 36864, 128000},
+        {C2Config::LEVEL_HEVC_MAIN_2, 3686400, 122880, 1500000},
+        {C2Config::LEVEL_HEVC_MAIN_2_1, 7372800, 245760, 3000000},
+        {C2Config::LEVEL_HEVC_MAIN_3, 16588800, 552960, 6000000},
+        {C2Config::LEVEL_HEVC_MAIN_3_1, 33177600, 983040, 10000000},
+        {C2Config::LEVEL_HEVC_MAIN_4, 66846720, 2228224, 12000000},
+        {C2Config::LEVEL_HEVC_MAIN_4_1, 133693440, 2228224, 20000000},
+        {C2Config::LEVEL_HEVC_MAIN_5, 267386880, 8912896, 25000000},
+        {C2Config::LEVEL_HEVC_MAIN_5_1, 534773760, 8912896, 40000000},
+};
+
+// Simple profile.
+constexpr LevelLimits kMPEG4Limits[] = {
+        {C2Config::LEVEL_MP4V_0, 380160, 25344, 64000},
+        {C2Config::LEVEL_MP4V_0B, 380160, 25344, 128000},
+        {C2Config::LEVEL_MP4V_1, 380160, 25344, 64000},
+        {C2Config::LEVEL_MP4V_2, 1520640, 101376, 128000},
+        {C2Config::LEVEL_MP4V_3, 3041280, 101376, 384000},
+        {C2Config::LEVEL_MP4V_4, 9216000, 307200, 4000000},
+        {C2Config::LEVEL_MP4V_5, 10368000, 414720, 8000000},
+};
+
+// See table X.2 of H.263.
+constexpr LevelLimits kH263Limits[] = {
+        {C2Config::LEVEL_H263_10, 380160, 25344, 64000},
+        {C2Config::LEVEL_H263_20, 1520640, 101376, 128000},
+        {C2Config::LEVEL_H263_30, 3041280, 101376, 384000},
+        {C2Config::LEVEL_H263_40, 3041280, 101376, 2000000},
+        {C2Config::LEVEL_H263_50, 5068800, 101376, 4000000},
+        {C2Config::LEVEL_H263_60, 10368000, 207360, 8000000},
+        {C2Config::LEVEL_H263_70, 20736000, 414720, 16000000},
+};
+
+template <VideoCodec codec>
+constexpr auto& getLevelLimits() {
+    if constexpr (codec == VideoCodec::HEVC) {
+        return kHEVCLimits;
+    } else if constexpr (codec == VideoCodec::MPEG4) {
+        return kMPEG4Limits;
+    } else {
+        static_assert(codec == VideoCodec::H263);
+        return kH263Limits;
+    }
+}
+
 }  // namespace
 
 //static
@@ -158,6 +214,42 @@ C2R EncodeInterface::VP9ProfileLevelSetter(bool /*mayBlock*/,
 }
 
 // static
+template <VideoCodec codec>
+C2R EncodeInterface::ProfileLevelSetter(bool /*mayBlock*/,
+                                        C2P<C2StreamProfileLevelInfo::output>& info,
+                                        const C2P<C2StreamPictureSizeInfo::input>& videoSize,
+                                        const C2P<C2StreamFrameRateInfo::output>& frameRate,
+                                        const C2P<C2StreamBitrateInfo::output>& bitrate) {
+    // Each of these encoders has only one profile, that needs no conversion of the input.
+    if (!info.F(info.v.profile).supportsAtAll(info.v.profile)) {
+        info.set().profile = codec == VideoCodec::HEVC    ? C2Config::PROFILE_HEVC_MAIN
+                             : codec == VideoCodec::MPEG4 ? C2Config::PROFILE_MP4V_SIMPLE
+                                                          : C2Config::PROFILE_H263_BASELINE;
+    }
+
+    const uint64_t pictureSize = static_cast<uint64_t>(videoSize.v.width) * videoSize.v.height;
+    const float sampleRate = static_cast<float>(pictureSize) * frameRate.v.value;
+
+    // Use the requested level if it is sufficient, otherwise the lowest one that is. The hardware
+    // can do more than the highest level of some codecs, which is used for everything above it.
+    const bool supported = info.F(info.v.level).supportsAtAll(info.v.level);
+    C2Config::level_t level = C2Config::LEVEL_UNUSED;
+    for (const LevelLimits& limit : getLevelLimits<codec>()) {
+        level = limit.level;
+        if ((!supported || info.v.level <= limit.level) && pictureSize <= limit.maxPictureSize &&
+            sampleRate <= limit.maxSampleRate && bitrate.v.value <= limit.maxBitrate) {
+            break;
+        }
+    }
+    if (info.v.level != level) {
+        ALOGV("Changing level %u to %u", info.v.level, level);
+        info.set().level = level;
+    }
+
+    return C2R::Ok();
+}
+
+// static
 C2R EncodeInterface::SizeSetter(bool mayBlock, C2P<C2StreamPictureSizeInfo::input>& videoSize) {
     (void)mayBlock;
     // TODO: maybe apply block limit?
@@ -182,7 +274,7 @@ C2R EncodeInterface::IntraRefreshPeriodSetter(bool mayBlock,
 
 EncodeInterface::EncodeInterface(const C2String& name, std::shared_ptr<C2ReflectorHelper> helper,
                                  const SupportedCapabilities& caps)
-      : C2InterfaceHelper(std::move(helper)) {
+      : C2InterfaceHelper(std::move(helper)), mVideoCodec(caps.codec) {
     ALOGV("%s(%s)", __func__, name.c_str());
 
     setDerivedInstance(this);
@@ -302,6 +394,65 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_VP9_6_1,
                                                  C2Config::LEVEL_VP9_6_2})})
                         .withSetter(VP9ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate)
+                        .build());
+    } else if (caps.codec == VideoCodec::HEVC) {
+        outputMime = MEDIA_MIMETYPE_VIDEO_HEVC;
+        addParameter(
+                DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                        .withDefault(new C2StreamProfileLevelInfo::output(
+                                0u, C2Config::PROFILE_HEVC_MAIN, C2Config::LEVEL_HEVC_MAIN_4_1))
+                        .withFields(
+                                {C2F(mProfileLevel, profile).oneOf({C2Config::PROFILE_HEVC_MAIN}),
+                                 C2F(mProfileLevel, level)
+                                         .oneOf({C2Config::LEVEL_HEVC_MAIN_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_2,
+                                                 C2Config::LEVEL_HEVC_MAIN_2_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_3,
+                                                 C2Config::LEVEL_HEVC_MAIN_3_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_4,
+                                                 C2Config::LEVEL_HEVC_MAIN_4_1,
+                                                 C2Config::LEVEL_HEVC_MAIN_5,
+                                                 C2Config::LEVEL_HEVC_MAIN_5_1})})
+                        .withSetter(ProfileLevelSetter<VideoCodec::HEVC>, mInputVisibleSize,
+                                    mFrameRate, mBitrate)
+                        .build());
+    } else if (caps.codec == VideoCodec::MPEG4) {
+        outputMime = MEDIA_MIMETYPE_VIDEO_MPEG4;
+        addParameter(
+                DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                        .withDefault(new C2StreamProfileLevelInfo::output(
+                                0u, C2Config::PROFILE_MP4V_SIMPLE, C2Config::LEVEL_MP4V_5))
+                        .withFields(
+                                {C2F(mProfileLevel, profile).oneOf({C2Config::PROFILE_MP4V_SIMPLE}),
+                                 C2F(mProfileLevel, level)
+                                         .oneOf({C2Config::LEVEL_MP4V_0,
+                                                 C2Config::LEVEL_MP4V_0B,
+                                                 C2Config::LEVEL_MP4V_1,
+                                                 C2Config::LEVEL_MP4V_2,
+                                                 C2Config::LEVEL_MP4V_3,
+                                                 C2Config::LEVEL_MP4V_4,
+                                                 C2Config::LEVEL_MP4V_5})})
+                        .withSetter(ProfileLevelSetter<VideoCodec::MPEG4>, mInputVisibleSize,
+                                    mFrameRate, mBitrate)
+                        .build());
+    } else if (caps.codec == VideoCodec::H263) {
+        outputMime = MEDIA_MIMETYPE_VIDEO_H263;
+        addParameter(
+                DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
+                        .withDefault(new C2StreamProfileLevelInfo::output(
+                                0u, C2Config::PROFILE_H263_BASELINE, C2Config::LEVEL_H263_70))
+                        .withFields(
+                                {C2F(mProfileLevel, profile).oneOf({C2Config::PROFILE_H263_BASELINE}),
+                                 C2F(mProfileLevel, level)
+                                         .oneOf({C2Config::LEVEL_H263_10,
+                                                 C2Config::LEVEL_H263_20,
+                                                 C2Config::LEVEL_H263_30,
+                                                 C2Config::LEVEL_H263_40,
+                                                 C2Config::LEVEL_H263_50,
+                                                 C2Config::LEVEL_H263_60,
+                                                 C2Config::LEVEL_H263_70})})
+                        .withSetter(ProfileLevelSetter<VideoCodec::H263>, mInputVisibleSize,
+                                    mFrameRate, mBitrate)
                         .build());
     } else {
         ALOGE("Unsupported component name: %s", name.c_str());

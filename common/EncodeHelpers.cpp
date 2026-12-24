@@ -15,6 +15,7 @@
 #include <utils/Log.h>
 
 #include <v4l2_codec2/common/H264NalParser.h>
+#include <v4l2_codec2/common/HEVCNalParser.h>
 
 namespace android {
 
@@ -78,6 +79,48 @@ uint8_t c2LevelToV4L2Level(C2Config::level_t level) {
         return V4L2_MPEG_VIDEO_H264_LEVEL_5_0;
     case C2Config::LEVEL_AVC_5_1:
         return V4L2_MPEG_VIDEO_H264_LEVEL_5_1;
+    case C2Config::LEVEL_HEVC_MAIN_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_1;
+    case C2Config::LEVEL_HEVC_MAIN_2:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_2;
+    case C2Config::LEVEL_HEVC_MAIN_2_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_2_1;
+    case C2Config::LEVEL_HEVC_MAIN_3:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_3;
+    case C2Config::LEVEL_HEVC_MAIN_3_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_3_1;
+    case C2Config::LEVEL_HEVC_MAIN_4:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_4;
+    case C2Config::LEVEL_HEVC_MAIN_4_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1;
+    case C2Config::LEVEL_HEVC_MAIN_5:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_5;
+    case C2Config::LEVEL_HEVC_MAIN_5_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_5_1;
+    case C2Config::LEVEL_HEVC_MAIN_5_2:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_5_2;
+    case C2Config::LEVEL_HEVC_MAIN_6:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_6;
+    case C2Config::LEVEL_HEVC_MAIN_6_1:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_6_1;
+    case C2Config::LEVEL_HEVC_MAIN_6_2:
+        return V4L2_MPEG_VIDEO_HEVC_LEVEL_6_2;
+    case C2Config::LEVEL_MP4V_0:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_0;
+    case C2Config::LEVEL_MP4V_0B:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_0B;
+    case C2Config::LEVEL_MP4V_1:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_1;
+    case C2Config::LEVEL_MP4V_2:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_2;
+    case C2Config::LEVEL_MP4V_3:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_3;
+    case C2Config::LEVEL_MP4V_3B:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_3B;
+    case C2Config::LEVEL_MP4V_4:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_4;
+    case C2Config::LEVEL_MP4V_5:
+        return V4L2_MPEG_VIDEO_MPEG4_LEVEL_5;
     default:
         ALOGE("Unrecognizable C2 level (value = 0x%x)...", level);
         return 0;
@@ -132,9 +175,67 @@ bool extractSPSPPS(const uint8_t* data, size_t length, std::vector<uint8_t>* sps
     return foundSPS && foundPPS;
 }
 
-bool extractCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd, const uint8_t* data,
-                    size_t length) {
+// Try to extract the VPS, SPS and PPS NAL units from the specified HEVC |data| stream. They are
+// copied into |params|, each with a start code.
+static bool extractHEVCParameterSets(const uint8_t* data, size_t length,
+                                     std::vector<uint8_t>* params) {
+    bool foundVPS = false;
+    bool foundSPS = false;
+    bool foundPPS = false;
+    HEVCNalParser parser(data, length);
+    while (!(foundVPS && foundSPS && foundPPS) && parser.locateNextNal()) {
+        switch (parser.type()) {
+        case HEVCNalParser::kVPSType:
+            foundVPS = true;
+            break;
+        case HEVCNalParser::kSPSType:
+            foundSPS = true;
+            break;
+        case HEVCNalParser::kPPSType:
+            foundPPS = true;
+            break;
+        default:
+            continue;
+        }
+        params->insert(params->end(), kH264StartCode, kH264StartCode + kH264StartCodeSize);
+        params->insert(params->end(), parser.data(), parser.data() + parser.length());
+    }
+    return foundVPS && foundSPS && foundPPS;
+}
+
+// Try to extract the headers of the specified MPEG4 |data| stream, that is everything before the
+// first group of VOPs or VOP.
+static bool extractMPEG4Headers(const uint8_t* data, size_t length, std::vector<uint8_t>* headers) {
+    constexpr uint8_t kGroupOfVopStartCode = 0xb3;
+    constexpr uint8_t kVopStartCode = 0xb6;
+    for (size_t i = 0; i + 3 < length; i++) {
+        if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 &&
+            (data[i + 3] == kGroupOfVopStartCode || data[i + 3] == kVopStartCode)) {
+            headers->assign(data, data + i);
+            return i > 0;
+        }
+    }
+    return false;
+}
+
+bool hasCSDInfo(VideoCodec codec) {
+    return codec == VideoCodec::H264 || codec == VideoCodec::HEVC || codec == VideoCodec::MPEG4;
+}
+
+bool extractCSDInfo(VideoCodec codec, std::unique_ptr<C2StreamInitDataInfo::output>* const csd,
+                    const uint8_t* data, size_t length) {
     csd->reset();
+
+    if (codec == VideoCodec::HEVC || codec == VideoCodec::MPEG4) {
+        std::vector<uint8_t> headers;
+        if (!(codec == VideoCodec::HEVC ? extractHEVCParameterSets(data, length, &headers)
+                                        : extractMPEG4Headers(data, length, &headers))) {
+            return false;
+        }
+        *csd = C2StreamInitDataInfo::output::AllocUnique(headers.size(), 0u);
+        memcpy((*csd)->m.value, headers.data(), headers.size());
+        return true;
+    }
 
     std::vector<uint8_t> sps;
     std::vector<uint8_t> pps;

@@ -22,6 +22,7 @@
 #include <log/log.h>
 #include <ui/Rect.h>
 
+#include <v4l2_codec2/common/Common.h>
 #include <v4l2_codec2/common/EncodeHelpers.h>
 #include <v4l2_codec2/common/Fourcc.h>
 #include <v4l2_codec2/components/BitstreamBuffer.h>
@@ -596,7 +597,7 @@ bool V4L2Encoder::configureOutputFormat(C2Config::profile_t outputProfile) {
 }
 
 bool V4L2Encoder::configureDevice(C2Config::profile_t outputProfile,
-                                  std::optional<const uint8_t> outputH264Level) {
+                                  std::optional<const uint8_t> outputLevel) {
     ALOGV("%s()", __func__);
     ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
 
@@ -614,13 +615,60 @@ bool V4L2Encoder::configureDevice(C2Config::profile_t outputProfile,
     mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, 1),
                                                 V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0)});
 
-    // All controls below are H.264-specific, so we can return here if the profile is not H.264.
+    // All controls below are specific to a codec.
     if (outputProfile >= C2Config::PROFILE_AVC_BASELINE &&
         outputProfile <= C2Config::PROFILE_AVC_ENHANCED_MULTIVIEW_DEPTH_HIGH) {
-        return configureH264(outputProfile, outputH264Level);
+        return configureH264(outputProfile, outputLevel);
+    }
+    if (isValidProfileForCodec(VideoCodec::HEVC, outputProfile)) {
+        return configureHEVC(outputLevel);
+    }
+    if (isValidProfileForCodec(VideoCodec::MPEG4, outputProfile) ||
+        isValidProfileForCodec(VideoCodec::H263, outputProfile)) {
+        configureMPEG4(outputLevel);
     }
 
     return true;
+}
+
+bool V4L2Encoder::configureHEVC(std::optional<const uint8_t> outputLevel) {
+    // Only the main profile is offered.
+    if (!mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                              {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEVC_PROFILE,
+                                           V4L2_MPEG_VIDEO_HEVC_PROFILE_MAIN)})) {
+        ALOGE("Failed setting HEVC profile");
+        return false;
+    }
+
+    // All controls below are optional. Set them one by one, as devices don't have all of them.
+    if (outputLevel) {
+        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, *outputLevel)});
+    }
+    // No B-frames, for lowest decoding latency.
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_B_FRAMES, 0)});
+    // Put the parameter sets in front of each IDR, and in the same bitstream buffer.
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                         {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_PREPEND_SPSPPS_TO_IDR, 1)});
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                         {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+                                      V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)});
+    return true;
+}
+
+void V4L2Encoder::configureMPEG4(std::optional<const uint8_t> outputLevel) {
+    // Set them one by one, as devices don't have all of them.
+    if (outputLevel) {
+        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MPEG4_PROFILE,
+                                          V4L2_MPEG_VIDEO_MPEG4_PROFILE_SIMPLE)});
+        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MPEG4_LEVEL, *outputLevel)});
+    }
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_B_FRAMES, 0)});
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                         {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEADER_MODE,
+                                      V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME)});
 }
 
 bool V4L2Encoder::configureH264(C2Config::profile_t outputProfile,

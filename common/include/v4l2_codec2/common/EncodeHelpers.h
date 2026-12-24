@@ -10,6 +10,7 @@
 #include <ui/Size.h>
 
 #include <v4l2_codec2/common/VideoPixelFormat.h>
+#include <v4l2_codec2/common/VideoTypes.h>
 
 namespace android {
 
@@ -19,7 +20,7 @@ namespace android {
 //  |mOutputProfile| is the codec profile of the encoded output stream.
 //  |mInitialBitrate| is the initial bitrate of the encoded output stream, in bits per second.
 //  |mInitialFramerate| is the initial requested framerate.
-//  |mH264OutputLevel| is H264 level of encoded output stream.
+//  |mOutputLevel| is the V4L2 level of encoded output stream.
 //  |mStorageType| is the storage type of video frame provided on encode().
 struct VideoEncoderAcceleratorConfig {
     enum VideoFrameStorageType {
@@ -32,7 +33,7 @@ struct VideoEncoderAcceleratorConfig {
     C2Config::profile_t mOutputProfile;
     uint32_t mInitialBitrate;
     uint32_t mInitialFramerate;
-    uint8_t mH264OutputLevel;
+    uint8_t mOutputLevel;
     VideoFrameStorageType mStorageType;
 };
 
@@ -48,11 +49,14 @@ android_ycbcr getGraphicBlockInfo(const C2ConstGraphicBlock& block);
 bool extractSPSPPS(const uint8_t* data, size_t length, std::vector<uint8_t>* sps,
                    std::vector<uint8_t>* pps);
 
+// Whether streams of the specified |codec| have codec-specific data, see extractCSDInfo().
+bool hasCSDInfo(VideoCodec codec);
+
 // When encoding a video the codec-specific data (CSD; e.g. SPS and PPS for H264 encoding) will be
 // concatenated to the first encoded slice. This function extracts the CSD out of the bitstream and
 // stores it into |csd|. Returns whether extracting CSD info was successful.
-bool extractCSDInfo(std::unique_ptr<C2StreamInitDataInfo::output>* const csd, const uint8_t* data,
-                    size_t length);
+bool extractCSDInfo(VideoCodec codec, std::unique_ptr<C2StreamInitDataInfo::output>* const csd,
+                    const uint8_t* data, size_t length);
 
 // Prepend the specified |sps| and |pps| NAL units (without start codes) to the H.264 |data| stream.
 // The result is copied into |dst|. The provided |sps| and |pps| data will be updated if an SPS or

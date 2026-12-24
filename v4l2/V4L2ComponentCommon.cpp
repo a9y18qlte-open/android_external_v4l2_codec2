@@ -15,6 +15,9 @@ namespace android {
 const std::string V4L2ComponentName::kH264Encoder = "c2.v4l2.avc.encoder";
 const std::string V4L2ComponentName::kVP8Encoder = "c2.v4l2.vp8.encoder";
 const std::string V4L2ComponentName::kVP9Encoder = "c2.v4l2.vp9.encoder";
+const std::string V4L2ComponentName::kHEVCEncoder = "c2.v4l2.hevc.encoder";
+const std::string V4L2ComponentName::kMPEG4Encoder = "c2.v4l2.mpeg4.encoder";
+const std::string V4L2ComponentName::kH263Encoder = "c2.v4l2.h263.encoder";
 
 const std::string V4L2ComponentName::kH264Decoder = "c2.v4l2.avc.decoder";
 const std::string V4L2ComponentName::kVP8Decoder = "c2.v4l2.vp8.decoder";
@@ -36,7 +39,8 @@ bool V4L2ComponentName::isValid(const std::string& name) {
 
 // static
 bool V4L2ComponentName::isEncoder(const std::string& name) {
-    return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder;
+    return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder ||
+           name == kHEVCEncoder || name == kMPEG4Encoder || name == kH263Encoder;
 }
 
 // static
@@ -65,13 +69,15 @@ std::optional<VideoCodec> V4L2ComponentName::getCodec(const std::string& name) {
 
             {kHEVCDecoder, VideoCodec::HEVC}, {kHEVCSecureDecoder, VideoCodec::HEVC},
 
+            {kHEVCEncoder, VideoCodec::HEVC},
+
             {kAV1Decoder, VideoCodec::AV1},
 
             {kMPEG2Decoder, VideoCodec::MPEG2},
 
-            {kMPEG4Decoder, VideoCodec::MPEG4},
+            {kMPEG4Decoder, VideoCodec::MPEG4}, {kMPEG4Encoder, VideoCodec::MPEG4},
 
-            {kH263Decoder, VideoCodec::H263},
+            {kH263Decoder, VideoCodec::H263}, {kH263Encoder, VideoCodec::H263},
     };
 
     auto iter = kNameToCodecs.find(name);
