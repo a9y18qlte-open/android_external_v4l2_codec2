@@ -28,22 +28,16 @@ const std::string V4L2ComponentName::kHEVCSecureDecoder = "c2.v4l2.hevc.decoder.
 
 // static
 bool V4L2ComponentName::isValid(const std::string& name) {
-    return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder ||
-           name == kH264Decoder || name == kVP8Decoder || name == kVP9Decoder ||
-           name == kHEVCDecoder || name == kAV1Decoder || name == kH264SecureDecoder ||
-           name == kVP8SecureDecoder || name == kVP9SecureDecoder || name == kHEVCSecureDecoder;
+    return isEncoder(name) || isDecoder(name);
 }
 
 // static
 bool V4L2ComponentName::isEncoder(const std::string& name) {
-    ALOG_ASSERT(isValid(name));
-
     return name == kH264Encoder || name == kVP8Encoder || name == kVP9Encoder;
 }
 
 // static
 bool V4L2ComponentName::isDecoder(const std::string& name) {
-    ALOG_ASSERT(isValid(name));
     static const std::set<std::string> kValidDecoders = {
             kH264Decoder, kH264SecureDecoder, kVP8Decoder,  kVP8SecureDecoder,
             kVP9Decoder,  kVP9SecureDecoder,  kHEVCDecoder, kHEVCSecureDecoder,
