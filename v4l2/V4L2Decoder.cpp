@@ -8,7 +8,11 @@
 
 #include <v4l2_codec2/v4l2/V4L2Decoder.h>
 
+#include <errno.h>
+#include <linux/dma-buf.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
 
 #include <algorithm>
 #include <vector>
@@ -39,6 +43,20 @@ constexpr uint32_t kCidVenusSecure = V4L2_CTRL_CLASS_MPEG | 0x2018;
 
 // The size that is announced to the driver until it has parsed the stream.
 constexpr ui::Size kInitialInputSize(1920, 1088);
+
+// Write the CPU caches of |dmabufFd| back to memory. The client writes the bitstream through a
+// mapping that is not synchronized, and V4L2 only does this when it imports a buffer, but not when
+// the same buffer is queued again.
+bool flushCpuCache(int dmabufFd) {
+    for (uint64_t flags : {DMA_BUF_SYNC_START, DMA_BUF_SYNC_END}) {
+        struct dma_buf_sync sync = {.flags = flags | DMA_BUF_SYNC_WRITE};
+        if (TEMP_FAILURE_RETRY(ioctl(dmabufFd, DMA_BUF_IOCTL_SYNC, &sync)) != 0) {
+            ALOGE("DMA_BUF_IOCTL_SYNC failed: %s", strerror(errno));
+            return false;
+        }
+    }
+    return true;
+}
 
 
 bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
@@ -554,6 +572,11 @@ void V4L2Decoder::pumpDecodeRequest() {
         inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
         std::vector<int> fds;
         fds.push_back(std::move(request.buffer->dmabuf.handle()->data[0]));
+        // The CPU has no access to protected memory.
+        if (!mIsSecure && !flushCpuCache(fds[0])) {
+            onError();
+            return;
+        }
         if (!std::move(*inputBuffer).queueDMABuf(fds)) {
             ALOGE("%s(): Failed to QBUF to input queue, bitstreamId=%d", __func__, bitstreamId);
             onError();
