@@ -64,7 +64,7 @@ bool isValidPixFmtForCodec(VideoCodec codec, uint32_t pixFmt) {
         return codec == VideoCodec::AV1;
         break;
     default:
-        ALOGE("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());
+        ALOGV("Unhandled pixelformat %s", fourccToString(pixFmt).c_str());
         return false;
     }
 }
