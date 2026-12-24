@@ -21,6 +21,7 @@
 #include <base/bind.h>
 #include <base/files/scoped_file.h>
 #include <base/memory/ptr_util.h>
+#include <cutils/properties.h>
 #include <log/log.h>
 #include <utils/Trace.h>
 
@@ -58,6 +59,48 @@ bool flushCpuCache(int dmabufFd) {
     return true;
 }
 
+// Get the profile of the VP9 frame in |input|, see the uncompressed header in the VP9 bitstream
+// specification. Returns 0 if there is no valid frame.
+uint32_t getVP9Profile(const C2ConstLinearBlock& input) {
+    C2ReadView view = input.map().get();
+    if (view.capacity() < 1) return 0;
+    const uint8_t header = view.data()[0];
+    if ((header >> 6) != 0b10) return 0;
+    return ((header >> 5) & 1) | (((header >> 4) & 1) << 1);
+}
+
+// Returns whether |input| has a sequence parameter set of a profile for other chroma formats or bit
+// depths that is not in |supportedProfiles|. The hardware neither decodes such a stream nor reports
+// an error.
+bool hasUnsupportedProfile(const C2ConstLinearBlock& input, VideoCodec codec,
+                           const std::vector<C2Config::profile_t>& supportedProfiles) {
+    const auto supports = [&supportedProfiles](C2Config::profile_t profile) {
+        return std::find(supportedProfiles.begin(), supportedProfiles.end(), profile) !=
+               supportedProfiles.end();
+    };
+
+    C2ReadView view = input.map().get();
+    if (codec == VideoCodec::H264) {
+        H264NalParser parser(view.data(), view.capacity());
+        if (!parser.locateSPS() || parser.length() < 2) return false;
+        switch (parser.data()[1]) {  // profile_idc
+        case 110:
+            return !supports(C2Config::PROFILE_AVC_HIGH_10);
+        case 122:
+            return !supports(C2Config::PROFILE_AVC_HIGH_422);
+        case 244:
+            return !supports(C2Config::PROFILE_AVC_HIGH_444_PREDICTIVE);
+        }
+    } else if (codec == VideoCodec::HEVC) {
+        HEVCNalParser parser(view.data(), view.capacity());
+        if (!parser.locateSPS() || parser.length() < 4) return false;
+        constexpr uint8_t kProfileIdcMask = 0x1f;
+        constexpr uint8_t kRangeExtensions = 4;
+        return (parser.data()[3] & kProfileIdcMask) == kRangeExtensions &&
+               !supports(C2Config::PROFILE_HEVC_MAIN_422_10);
+    }
+    return false;
+}
 
 bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
     C2ReadView view = input.map().get();
@@ -156,6 +199,9 @@ bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
     mErrorCb = std::move(errorCb);
     mCodec = codec;
     mIsSecure = isSecure;
+    mVP9Profile0Only =
+            codec == VideoCodec::VP9 &&
+            property_get_bool("ro.vendor.v4l2_codec2.decoder.vp9_profile0_only", false);
 
     if (mState == State::Error) {
         ALOGE("Ignore due to error state.");
@@ -169,6 +215,7 @@ bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
         ALOGE("Failed to open device for %s", VideoCodecToString(codec));
         return false;
     }
+    mSupportedProfiles = mDevice->queryC2Profiles(inputPixelFormat);
 
     if (!mDevice->hasCapabilities(V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING)) {
         ALOGE("Device does not have VIDEO_M2M_MPLANE and STREAMING capabilities.");
@@ -407,6 +454,17 @@ void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB 
         ALOGE("Ignore due to error state.");
         mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(std::move(decodeCb),
                                                           VideoDecoder::DecodeStatus::kError));
+        return;
+    }
+
+    // Frames of an unsupported profile can crash the firmware, and with it all other sessions, or
+    // never return. The CPU has no access to protected input.
+    if (!mIsSecure && ((mVP9Profile0Only && getVP9Profile(buffer->dmabuf) != 0) ||
+                       hasUnsupportedProfile(buffer->dmabuf, mCodec, mSupportedProfiles))) {
+        ALOGE("Unsupported profile");
+        mTaskRunner->PostTask(FROM_HERE, ::base::BindOnce(std::move(decodeCb),
+                                                          VideoDecoder::DecodeStatus::kError));
+        onError();
         return;
     }
 

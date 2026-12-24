@@ -21,6 +21,7 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <cutils/properties.h>
 #include <utils/Trace.h>
 
 #include <algorithm>
@@ -1756,6 +1757,10 @@ std::vector<C2Config::profile_t> V4L2Device::queryC2Profiles(uint32_t pixFmt) {
     case V4L2_PIX_FMT_VP9_FRAME:
         if (!getSupportedProfiles(VideoCodec::VP9, &profiles)) {
             ALOGW("Driver doesn't support QUERY VP9 profiles, use default values, Profile0");
+            profiles = {C2Config::PROFILE_VP9_0};
+        }
+        // Drivers can list the profiles of a whole family of devices.
+        if (property_get_bool("ro.vendor.v4l2_codec2.decoder.vp9_profile0_only", false)) {
             profiles = {C2Config::PROFILE_VP9_0};
         }
         break;

@@ -124,6 +124,8 @@ private:
     // access frames in order to provide extra meta information (like checking
     // for pending DRC).
     bool mIsSecure;
+    bool mVP9Profile0Only = false;
+    std::vector<C2Config::profile_t> mSupportedProfiles;
     VideoCodec mCodec;
 
     // Tracks the last DMA buffer ID which was used for a given V4L2 input
