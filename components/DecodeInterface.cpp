@@ -429,9 +429,9 @@ DecodeInterface::DecodeInterface(const std::string& name,
                     .withSetter(DefaultColorAspectsSetter)
                     .build());
 
-    // At this moment v4l2_codec2 support decoding this information only for
-    // unprotected H264 and both protected and unprotected HEVC.
-    if ((mVideoCodec == VideoCodec::H264 && !secureMode) || mVideoCodec == VideoCodec::HEVC) {
+    // At this moment v4l2_codec2 support decoding this information only for unprotected H264 and
+    // HEVC. The CPU must not touch protected input.
+    if ((mVideoCodec == VideoCodec::H264 || mVideoCodec == VideoCodec::HEVC) && !secureMode) {
         addParameter(DefineParam(mColorAspects, C2_PARAMKEY_COLOR_ASPECTS)
                              .withDefault(new C2StreamColorAspectsInfo::output(
                                      0u, C2Color::RANGE_UNSPECIFIED, C2Color::PRIMARIES_UNSPECIFIED,
