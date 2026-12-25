@@ -22,6 +22,7 @@
 #include <C2AllocatorGralloc.h>
 #include <C2PlatformSupport.h>
 #include <android/hardware/graphics/common/1.0/types.h>
+#include <cutils/properties.h>
 #include <inttypes.h>
 #include <libyuv.h>
 #include <ui/GraphicBuffer.h>
@@ -200,6 +201,7 @@ c2_status_t FormatConverter::initialize(VideoPixelFormat outFormat, const ui::Si
     mOutFormat = outFormat;
     mVisibleSize = visibleSize;
     mCodedSize = codedSize;
+    mDisableGl = property_get_bool("persist.vendor.v4l2_codec2.disable_gpu_convert", false);
 
     // Allocate graphic blocks for format conversion.
     uint32_t requested_buffer_count = std::max(1u, inputCount);
@@ -278,6 +280,41 @@ c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
                                           const C2ConstGraphicBlock& inputBlock,
                                           C2ConstGraphicBlock* convertedBlock) {
     ATRACE_CALL();
+    if (mOutFormat == VideoPixelFormat::NV12 && !mDisableGl && isReady()) {
+        uint32_t width = 0, height = 0, format = 0, stride = 0, generation = 0, igbpSlot = 0;
+        uint64_t usage = 0, igbpId = 0;
+        android::_UnwrapNativeCodec2GrallocMetadata(inputBlock.handle(), &width, &height, &format,
+                                                    &usage, &stride, &generation, &igbpId,
+                                                    &igbpSlot);
+        const bool maybeRgba = format == HAL_PIXEL_FORMAT_RGBA_8888 ||
+                               format == HAL_PIXEL_FORMAT_RGBX_8888 ||
+                               format == HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED;
+        if (maybeRgba) {
+            if (!mGlConverter) {
+                mGlConverter = GlFormatConverter::create();
+                if (!mGlConverter) {
+                    ALOGW("GLES converter unavailable, using CPU");
+                    mDisableGl = true;
+                }
+            }
+            if (mGlConverter) {
+                BlockEntry* entry = mAvailableQueue.front();
+                if (mGlConverter->convert(inputBlock, entry->mBlock.get(), mVisibleSize,
+                                          mCodedSize)) {
+                    entry->mAssociatedFrameIndex = frameIndex;
+                    mAvailableQueue.pop();
+                    *convertedBlock = entry->mBlock->share(
+                            C2Rect(mVisibleSize.width, mVisibleSize.height), C2Fence());
+                    return C2_OK;
+                }
+                if (!mLoggedGlFallback) {
+                    ALOGW("GLES conversion fell back to CPU (fmt=%u)", format);
+                    mLoggedGlFallback = true;
+                }
+            }
+        }
+    }
+
     const C2GraphicView& inputView = inputBlock.map().get();
     C2PlanarLayout inputLayout = inputView.layout();
 

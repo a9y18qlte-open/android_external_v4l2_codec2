@@ -20,6 +20,7 @@ cc_library {
         "EncodeHelpers.cpp",
         "FormatConverter.cpp",
         "Fourcc.cpp",
+        "GlFormatConverter.cpp",
         "H264.cpp",
         "H264NalParser.cpp",
         "HEVCNalParser.cpp",
@@ -32,9 +33,15 @@ cc_library {
         "include",
     ],
 
+    header_libs: [
+        "libdrm_headers",
+    ],
+
     shared_libs: [
         "libchrome",
         "libcutils",
+        "libEGL",
+        "libGLESv3",
         "liblog",
         "libstagefright_foundation",
         "libui",

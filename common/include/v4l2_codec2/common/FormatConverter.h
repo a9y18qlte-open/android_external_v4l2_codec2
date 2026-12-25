@@ -13,6 +13,7 @@
 #include <ui/Size.h>
 #include <utils/StrongPointer.h>
 
+#include <v4l2_codec2/common/GlFormatConverter.h>
 #include <v4l2_codec2/common/VideoPixelFormat.h>
 
 namespace android {
@@ -110,6 +111,10 @@ private:
     std::queue<BlockEntry*> mAvailableQueue;
     // Started by the first frame that needs them, and kept for the ones after it.
     std::unique_ptr<SliceThreads> mSliceThreads;
+    // Lazily created on the first RGBA->NV12 frame when GPU conversion is enabled.
+    std::unique_ptr<GlFormatConverter> mGlConverter;
+    bool mDisableGl = false;
+    bool mLoggedGlFallback = false;
 
     // The output pixel format.
     VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
