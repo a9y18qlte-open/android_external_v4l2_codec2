@@ -23,6 +23,8 @@
 #include <media/stagefright/MediaDefs.h>
 #include <ui/GraphicBuffer.h>
 #include <ui/Size.h>
+#include <utils/AndroidThreads.h>
+#include <utils/ThreadDefs.h>
 #include <utils/Trace.h>
 
 #include <v4l2_codec2/common/EncodeHelpers.h>
@@ -390,6 +392,11 @@ void EncodeComponent::startTask(bool* success, ::base::WaitableEvent* done) {
     ATRACE_CALL();
     ALOGV("%s()", __func__);
     ALOG_ASSERT(mEncoderTaskRunner->RunsTasksInCurrentSequence());
+
+    // Each frame has to be converted and queued before the next one arrives.
+    if (androidSetThreadPriority(0, ANDROID_PRIORITY_DISPLAY) != 0) {
+        ALOGW("Failed to raise the priority of the encoder thread");
+    }
 
     *success = initializeEncoder();
     done->Signal();
