@@ -38,9 +38,8 @@ constexpr float kDefaultFrameRate = 30.0;
 // The default output bitrate in bits per second. Use the max bitrate of AVC Level1.0 as default.
 constexpr uint32_t kDefaultBitrate = 64000;
 
-// The maximal output bitrate in bits per second. It's the max bitrate of AVC Level4.1.
-// TODO: increase this in the future for supporting higher level/resolution encoding.
-constexpr uint32_t kMaxBitrate = 50000000;
+// The maximal output bitrate in bits per second, matching media_codecs_c2.xml.
+constexpr uint32_t kMaxBitrate = 100000000;
 
 // The limits of a level, in luma samples and bits per second.
 struct LevelLimits {
@@ -99,15 +98,13 @@ constexpr auto& getLevelLimits() {
 
 }  // namespace
 
-//static
-C2Config::level_t EncodeInterface::lowestConfigLevel = C2Config::LEVEL_UNUSED;
-
 // static
 C2R EncodeInterface::H264ProfileLevelSetter(bool /*mayBlock*/,
                                             C2P<C2StreamProfileLevelInfo::output>& info,
                                             const C2P<C2StreamPictureSizeInfo::input>& videoSize,
                                             const C2P<C2StreamFrameRateInfo::output>& frameRate,
-                                            const C2P<C2StreamBitrateInfo::output>& bitrate) {
+                                            const C2P<C2StreamBitrateInfo::output>& bitrate,
+                                            const C2P<C2OperatingRateTuning>& operatingRate) {
     // Adopt default minimal profile instead if the requested profile is not supported, or lower
     // than the default minimal one.
     constexpr C2Config::profile_t minProfile = C2Config::PROFILE_AVC_BASELINE;
@@ -125,22 +122,20 @@ C2R EncodeInterface::H264ProfileLevelSetter(bool /*mayBlock*/,
     uint64_t targetFS =
             static_cast<uint64_t>((videoSize.v.width + 15) / 16) * ((videoSize.v.height + 15) / 16);
     float targetMBPS = static_cast<float>(targetFS) * frameRate.v.value;
-
-    // Try the recorded lowest configed level. This level should become adaptable after input size,
-    // frame rate, and bitrate are all set.
-    if (lowestConfigLevel != C2Config::LEVEL_UNUSED && lowestConfigLevel < info.v.level) {
-        info.set().level = lowestConfigLevel;
-    }
+    float operatingMBPS = static_cast<float>(targetFS) *
+                          std::max(frameRate.v.value, operatingRate.v.value);
 
     // Check if the supplied level meets the requirements. If not, update the level with the lowest
     // level meeting the requirements.
-
     bool found = false;
     bool needsUpdate = !info.F(info.v.level).supportsAtAll(info.v.level);
+    C2Config::level_t maxSupportedLevel = info.v.level;
+    C2Config::level_t minFramerateLevel = C2Config::LEVEL_UNUSED;
     for (const H264LevelLimits& limit : kH264Limits) {
         if (!info.F(info.v.level).supportsAtAll(limit.level)) {
             continue;
         }
+        maxSupportedLevel = limit.level;
 
         // Table A-2 in spec
         // The maximum bit rate for High Profile is 1.25 times that of the Base/Extended/Main
@@ -155,25 +150,21 @@ C2R EncodeInterface::H264ProfileLevelSetter(bool /*mayBlock*/,
         }
 
         if (targetFS <= limit.maxFS && targetMBPS <= limit.maxMBPS && bitrate.v.value <= maxBR) {
-            // This is the lowest level that meets the requirements, and if
-            // we haven't seen the supplied level yet, that means we don't
-            // need the update.
-            if (needsUpdate) {
-                // Since current config update is sequential, there is an issue when we want to set
-                // lower level for small input size, frame rate, and bitrate, if we set level first,
-                // it will be adjusted to a higher one because the default input size or others are
-                // above the limit. Use lowestConfigLevel to record the level we have tried to
-                // config (but failed).
-                // TODO(johnylin): remove this solution after b/140407694 has proper fix.
-                lowestConfigLevel = info.v.level;
-
-                ALOGD("Given level %u does not cover current configuration: "
-                      "adjusting to %u",
-                      info.v.level, limit.level);
-                info.set().level = limit.level;
+            if (minFramerateLevel == C2Config::LEVEL_UNUSED) {
+                minFramerateLevel = limit.level;
             }
-            found = true;
-            break;
+            if (operatingMBPS <= limit.maxMBPS) {
+                // This is the lowest level that meets the requirements, and if we haven't seen
+                // the supplied level yet, we don't need an update.
+                if (needsUpdate) {
+                    ALOGD("Given level %u does not cover current configuration: "
+                          "adjusting to %u",
+                          info.v.level, limit.level);
+                    info.set().level = limit.level;
+                }
+                found = true;
+                break;
+            }
         }
         if (info.v.level <= limit.level) {
             // We break out of the loop when the lowest feasible level is found. The fact that we're
@@ -182,6 +173,14 @@ C2R EncodeInterface::H264ProfileLevelSetter(bool /*mayBlock*/,
         }
     }
     if (!found) {
+        if (minFramerateLevel != C2Config::LEVEL_UNUSED) {
+            // Operating rate alone exceeded the highest supported level (e.g., unconstrained
+            // operating-rate hints); bump to the highest supported level instead of failing.
+            if (needsUpdate || info.v.level < maxSupportedLevel) {
+                info.set().level = maxSupportedLevel;
+            }
+            return C2R::Ok();
+        }
         ALOGE("Unable to find proper level with current config, requested level (%u).",
               info.v.level);
         return C2R(C2SettingResultBuilder::BadValue(info.F(info.v.level)));
@@ -194,7 +193,8 @@ C2R EncodeInterface::VP9ProfileLevelSetter(bool /*mayBlock*/,
                                            C2P<C2StreamProfileLevelInfo::output>& info,
                                            const C2P<C2StreamPictureSizeInfo::input>& /*videoSize*/,
                                            const C2P<C2StreamFrameRateInfo::output>& /*frameRate*/,
-                                           const C2P<C2StreamBitrateInfo::output>& /*bitrate*/) {
+                                           const C2P<C2StreamBitrateInfo::output>& /*bitrate*/,
+                                           const C2P<C2OperatingRateTuning>& /*operatingRate*/) {
     // Adopt default minimal profile instead if the requested profile is not supported, or lower
     // than the default minimal one.
     constexpr C2Config::profile_t defaultMinProfile = C2Config::PROFILE_VP9_0;
@@ -219,7 +219,8 @@ C2R EncodeInterface::ProfileLevelSetter(bool /*mayBlock*/,
                                         C2P<C2StreamProfileLevelInfo::output>& info,
                                         const C2P<C2StreamPictureSizeInfo::input>& videoSize,
                                         const C2P<C2StreamFrameRateInfo::output>& frameRate,
-                                        const C2P<C2StreamBitrateInfo::output>& bitrate) {
+                                        const C2P<C2StreamBitrateInfo::output>& bitrate,
+                                        const C2P<C2OperatingRateTuning>& operatingRate) {
     // Each of these encoders has only one profile, that needs no conversion of the input.
     if (!info.F(info.v.profile).supportsAtAll(info.v.profile)) {
         info.set().profile = codec == VideoCodec::HEVC    ? C2Config::PROFILE_HEVC_MAIN
@@ -228,7 +229,8 @@ C2R EncodeInterface::ProfileLevelSetter(bool /*mayBlock*/,
     }
 
     const uint64_t pictureSize = static_cast<uint64_t>(videoSize.v.width) * videoSize.v.height;
-    const float sampleRate = static_cast<float>(pictureSize) * frameRate.v.value;
+    const float effectiveRate = std::max(frameRate.v.value, operatingRate.v.value);
+    const float sampleRate = static_cast<float>(pictureSize) * effectiveRate;
 
     // Use the requested level if it is sufficient, otherwise the lowest one that is. The hardware
     // can do more than the highest level of some codecs, which is used for everything above it.
@@ -328,6 +330,18 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                          .withSetter(Setter<decltype(*mFrameRate)>::StrictValueWithNoDeps)
                          .build());
 
+    addParameter(DefineParam(mOperatingRate, C2_PARAMKEY_OPERATING_RATE)
+                         .withDefault(new C2OperatingRateTuning(0.0f))
+                         .withFields({C2F(mOperatingRate, value).greaterThanOrEqualTo(0.0f)})
+                         .withSetter(Setter<decltype(*mOperatingRate)>::StrictValueWithNoDeps)
+                         .build());
+
+    addParameter(DefineParam(mRealTimePriority, C2_PARAMKEY_PRIORITY)
+                         .withDefault(new C2RealTimePriorityTuning(0))
+                         .withFields({C2F(mRealTimePriority, value).any()})
+                         .withSetter(Setter<decltype(*mRealTimePriority)>::StrictValueWithNoDeps)
+                         .build());
+
     addParameter(DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
                          .withDefault(new C2StreamBitrateInfo::output(0u, kDefaultBitrate))
                          .withFields({C2F(mBitrate, value).inRange(0, kMaxBitrate)})
@@ -348,10 +362,12 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
         outputMime = MEDIA_MIMETYPE_VIDEO_AVC;
         C2Config::profile_t minProfile = static_cast<C2Config::profile_t>(
                 *std::min_element(profiles.begin(), profiles.end()));
+        // Default to Level 4.2 (1080p60) rather than 4.1 (1080p30) so real-time 1080p60 sources
+        // that configure frame-rate=30 (e.g., from CamcorderProfile) emit a compliant SPS level.
         addParameter(
                 DefineParam(mProfileLevel, C2_PARAMKEY_PROFILE_LEVEL)
                         .withDefault(new C2StreamProfileLevelInfo::output(0u, minProfile,
-                                                                          C2Config::LEVEL_AVC_4_1))
+                                                                          C2Config::LEVEL_AVC_4_2))
                         .withFields(
                                 {C2F(mProfileLevel, profile).oneOf(profiles),
                                  C2F(mProfileLevel, level)
@@ -364,7 +380,8 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_AVC_3_2, C2Config::LEVEL_AVC_4,
                                                  C2Config::LEVEL_AVC_4_1, C2Config::LEVEL_AVC_4_2,
                                                  C2Config::LEVEL_AVC_5, C2Config::LEVEL_AVC_5_1})})
-                        .withSetter(H264ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate)
+                        .withSetter(H264ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate,
+                                    mOperatingRate)
                         .build());
     } else if (caps.codec == VideoCodec::VP8) {
         outputMime = MEDIA_MIMETYPE_VIDEO_VP8;
@@ -393,7 +410,8 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_VP9_5_2, C2Config::LEVEL_VP9_6,
                                                  C2Config::LEVEL_VP9_6_1,
                                                  C2Config::LEVEL_VP9_6_2})})
-                        .withSetter(VP9ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate)
+                        .withSetter(VP9ProfileLevelSetter, mInputVisibleSize, mFrameRate, mBitrate,
+                                    mOperatingRate)
                         .build());
     } else if (caps.codec == VideoCodec::HEVC) {
         outputMime = MEDIA_MIMETYPE_VIDEO_HEVC;
@@ -414,7 +432,7 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_HEVC_MAIN_5,
                                                  C2Config::LEVEL_HEVC_MAIN_5_1})})
                         .withSetter(ProfileLevelSetter<VideoCodec::HEVC>, mInputVisibleSize,
-                                    mFrameRate, mBitrate)
+                                    mFrameRate, mBitrate, mOperatingRate)
                         .build());
     } else if (caps.codec == VideoCodec::MPEG4) {
         outputMime = MEDIA_MIMETYPE_VIDEO_MPEG4;
@@ -433,7 +451,7 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_MP4V_4,
                                                  C2Config::LEVEL_MP4V_5})})
                         .withSetter(ProfileLevelSetter<VideoCodec::MPEG4>, mInputVisibleSize,
-                                    mFrameRate, mBitrate)
+                                    mFrameRate, mBitrate, mOperatingRate)
                         .build());
     } else if (caps.codec == VideoCodec::H263) {
         outputMime = MEDIA_MIMETYPE_VIDEO_H263;
@@ -452,7 +470,7 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                                                  C2Config::LEVEL_H263_60,
                                                  C2Config::LEVEL_H263_70})})
                         .withSetter(ProfileLevelSetter<VideoCodec::H263>, mInputVisibleSize,
-                                    mFrameRate, mBitrate)
+                                    mFrameRate, mBitrate, mOperatingRate)
                         .build());
     } else {
         ALOGE("Unsupported component name: %s", name.c_str());

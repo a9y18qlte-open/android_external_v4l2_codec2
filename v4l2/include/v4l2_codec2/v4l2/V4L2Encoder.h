@@ -30,10 +30,11 @@ class V4L2Encoder : public VideoEncoder {
 public:
     static std::unique_ptr<VideoEncoder> create(
             C2Config::profile_t profile, std::optional<uint8_t> level, const ui::Size& visibleSize,
-            uint32_t stride, uint32_t keyFramePeriod, C2Config::bitrate_mode_t bitrateMode,
-            uint32_t bitrate, std::optional<uint32_t> peakBitrate,
-            FetchOutputBufferCB fetchOutputBufferCb, InputBufferDoneCB inputBufferDoneCb,
-            OutputBufferDoneCB outputBufferDoneCb, DrainDoneCB drainDoneCb, ErrorCB errorCb,
+            uint32_t stride, uint32_t keyFramePeriod, uint32_t framerate,
+            C2Config::bitrate_mode_t bitrateMode, uint32_t bitrate,
+            std::optional<uint32_t> peakBitrate, FetchOutputBufferCB fetchOutputBufferCb,
+            InputBufferDoneCB inputBufferDoneCb, OutputBufferDoneCB outputBufferDoneCb,
+            DrainDoneCB drainDoneCb, ErrorCB errorCb,
             scoped_refptr<::base::SequencedTaskRunner> taskRunner);
     ~V4L2Encoder() override;
 
@@ -80,7 +81,7 @@ private:
     // Initialize the V4L2 encoder for specified parameters.
     bool initialize(C2Config::profile_t outputProfile, std::optional<uint8_t> level,
                     const ui::Size& visibleSize, uint32_t stride, uint32_t keyFramePeriod,
-                    C2Config::bitrate_mode_t bitrateMode, uint32_t bitrate,
+                    uint32_t framerate, C2Config::bitrate_mode_t bitrateMode, uint32_t bitrate,
                     std::optional<uint32_t> peakBitrate);
 
     // Handle the next encode request on the queue.

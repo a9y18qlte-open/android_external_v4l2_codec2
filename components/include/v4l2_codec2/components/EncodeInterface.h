@@ -63,27 +63,26 @@ protected:
     static C2R H264ProfileLevelSetter(bool mayBlock, C2P<C2StreamProfileLevelInfo::output>& info,
                                       const C2P<C2StreamPictureSizeInfo::input>& videosize,
                                       const C2P<C2StreamFrameRateInfo::output>& frameRate,
-                                      const C2P<C2StreamBitrateInfo::output>& bitrate);
+                                      const C2P<C2StreamBitrateInfo::output>& bitrate,
+                                      const C2P<C2OperatingRateTuning>& operatingRate);
     static C2R VP9ProfileLevelSetter(bool mayBlock, C2P<C2StreamProfileLevelInfo::output>& info,
                                      const C2P<C2StreamPictureSizeInfo::input>& videosize,
                                      const C2P<C2StreamFrameRateInfo::output>& frameRate,
-                                     const C2P<C2StreamBitrateInfo::output>& bitrate);
+                                     const C2P<C2StreamBitrateInfo::output>& bitrate,
+                                     const C2P<C2OperatingRateTuning>& operatingRate);
 
     // The setter of the codecs whose level only depends on the limits in a table.
     template <VideoCodec codec>
     static C2R ProfileLevelSetter(bool mayBlock, C2P<C2StreamProfileLevelInfo::output>& info,
                                   const C2P<C2StreamPictureSizeInfo::input>& videosize,
                                   const C2P<C2StreamFrameRateInfo::output>& frameRate,
-                                  const C2P<C2StreamBitrateInfo::output>& bitrate);
+                                  const C2P<C2StreamBitrateInfo::output>& bitrate,
+                                  const C2P<C2OperatingRateTuning>& operatingRate);
 
     static C2R SizeSetter(bool mayBlock, C2P<C2StreamPictureSizeInfo::input>& videoSize);
 
     static C2R IntraRefreshPeriodSetter(bool mayBlock,
                                         C2P<C2StreamIntraRefreshTuning::output>& period);
-
-    // Recorded lowest configured level
-    // Is static for the need to use H264ProfileLevelSetter as a setter
-    static C2Config::level_t lowestConfigLevel;
 
     // The codec of the output stream.
     VideoCodec mVideoCodec;
@@ -127,6 +126,10 @@ protected:
     std::shared_ptr<C2StreamBitrateModeTuning::output> mBitrateMode;
     // The requested framerate, in frames per second.
     std::shared_ptr<C2StreamFrameRateInfo::output> mFrameRate;
+    // The expected operating rate, in frames per second (0 if unspecified).
+    std::shared_ptr<C2OperatingRateTuning> mOperatingRate;
+    // The real-time priority tuning (0 = real-time, <0 = best-effort).
+    std::shared_ptr<C2RealTimePriorityTuning> mRealTimePriority;
     // The switch-type parameter that will be set to true while client requests keyframe. It
     // will be reset once encoder gets the request.
     std::shared_ptr<C2StreamRequestSyncFrameTuning::output> mRequestKeyFrame;

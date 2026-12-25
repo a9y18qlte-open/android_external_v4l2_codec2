@@ -60,7 +60,7 @@ size_t GetMaxOutputBufferSize(const ui::Size& size) {
 // static
 std::unique_ptr<VideoEncoder> V4L2Encoder::create(
         C2Config::profile_t outputProfile, std::optional<uint8_t> level,
-        const ui::Size& visibleSize, uint32_t stride, uint32_t keyFramePeriod,
+        const ui::Size& visibleSize, uint32_t stride, uint32_t keyFramePeriod, uint32_t framerate,
         C2Config::bitrate_mode_t bitrateMode, uint32_t bitrate, std::optional<uint32_t> peakBitrate,
         FetchOutputBufferCB fetchOutputBufferCb, InputBufferDoneCB inputBufferDoneCb,
         OutputBufferDoneCB outputBufferDoneCb, DrainDoneCB drainDoneCb, ErrorCB errorCb,
@@ -70,8 +70,8 @@ std::unique_ptr<VideoEncoder> V4L2Encoder::create(
     std::unique_ptr<V4L2Encoder> encoder = ::base::WrapUnique<V4L2Encoder>(new V4L2Encoder(
             std::move(taskRunner), std::move(fetchOutputBufferCb), std::move(inputBufferDoneCb),
             std::move(outputBufferDoneCb), std::move(drainDoneCb), std::move(errorCb)));
-    if (!encoder->initialize(outputProfile, level, visibleSize, stride, keyFramePeriod, bitrateMode,
-                             bitrate, peakBitrate)) {
+    if (!encoder->initialize(outputProfile, level, visibleSize, stride, keyFramePeriod, framerate,
+                             bitrateMode, bitrate, peakBitrate)) {
         return nullptr;
     }
     return encoder;
@@ -192,6 +192,13 @@ bool V4L2Encoder::setFramerate(uint32_t framerate) {
         return false;
     }
 
+    // Venus venc_s_parm() only updates inst->fps in kernel state without sending
+    // HFI_PROPERTY_CONFIG_FRAME_RATE while streaming, and doing so suppresses the driver's
+    // timestamp-based venc_update_input_fps() update. Skip VIDIOC_S_PARM once streaming starts.
+    if (mInputQueue && mInputQueue->isStreaming()) {
+        return true;
+    }
+
     struct v4l2_streamparm parms;
     memset(&parms, 0, sizeof(v4l2_streamparm));
     parms.type = V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE;
@@ -217,8 +224,8 @@ VideoPixelFormat V4L2Encoder::inputFormat() const {
 
 bool V4L2Encoder::initialize(C2Config::profile_t outputProfile, std::optional<uint8_t> level,
                              const ui::Size& visibleSize, uint32_t stride, uint32_t keyFramePeriod,
-                             C2Config::bitrate_mode_t bitrateMode, uint32_t bitrate,
-                             std::optional<uint32_t> peakBitrate) {
+                             uint32_t framerate, C2Config::bitrate_mode_t bitrateMode,
+                             uint32_t bitrate, std::optional<uint32_t> peakBitrate) {
     ALOGV("%s()", __func__);
     ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
     ALOG_ASSERT(keyFramePeriod > 0);
@@ -280,11 +287,12 @@ bool V4L2Encoder::initialize(C2Config::profile_t outputProfile, std::optional<ui
     // of the device's preferred formats in combination with an input format convertor.
     if (!configureInputFormat(kInputPixelFormat, stride)) return false;
 
+    // Configure device controls and framerate before requesting buffers, since VIDIOC_REQBUFS
+    // initializes the Venus session properties from the active V4L2 controls and fps.
+    if (!configureDevice(outputProfile, level) || !setFramerate(framerate)) return false;
+
     // Create input and output buffers.
     if (!createInputBuffers() || !createOutputBuffers()) return false;
-
-    // Configure the device, setting all required controls.
-    if (!configureDevice(outputProfile, level)) return false;
 
     // We're ready to start encoding now.
     setState(State::WAITING_FOR_INPUT_FRAME);
@@ -609,11 +617,11 @@ bool V4L2Encoder::configureDevice(C2Config::profile_t outputProfile,
         // assume the operation was successful for now.
     }
 
-    // Additional optional controls:
+    // Additional optional controls (set individually so unsupported controls do not reject GOP_SIZE):
     // - Enable macroblock-level bitrate control.
     // - Set GOP length to 0 to disable periodic key frames.
-    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, 1),
-                                                V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0)});
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_MB_RC_ENABLE, 1)});
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_GOP_SIZE, 0)});
 
     // All controls below are specific to a codec.
     if (outputProfile >= C2Config::PROFILE_AVC_BASELINE &&
@@ -641,10 +649,10 @@ bool V4L2Encoder::configureHEVC(std::optional<const uint8_t> outputLevel) {
     }
 
     // All controls below are optional. Set them one by one, as devices don't have all of them.
-    if (outputLevel) {
-        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
-                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, *outputLevel)});
-    }
+    int32_t hevcLevel =
+            static_cast<int32_t>(outputLevel.value_or(V4L2_MPEG_VIDEO_HEVC_LEVEL_4_1));
+    mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                         {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_HEVC_LEVEL, hevcLevel)});
     // No B-frames, for lowest decoding latency.
     mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_B_FRAMES, 0)});
     // Put the parameter sets in front of each IDR, and in the same bitstream buffer.
@@ -708,9 +716,9 @@ bool V4L2Encoder::configureH264(C2Config::profile_t outputProfile,
     // Quantization parameter maximum value (for variable bitrate control).
     h264Ctrls.emplace_back(V4L2_CID_MPEG_VIDEO_H264_MAX_QP, 51);
 
-    // Set H.264 output level. Use Level 4.0 as fallback default.
+    // Set H.264 output level. Use Level 4.2 as fallback default (1080p60).
     int32_t h264Level =
-            static_cast<int32_t>(outputH264Level.value_or(V4L2_MPEG_VIDEO_H264_LEVEL_4_0));
+            static_cast<int32_t>(outputH264Level.value_or(V4L2_MPEG_VIDEO_H264_LEVEL_4_2));
     h264Ctrls.emplace_back(V4L2_CID_MPEG_VIDEO_H264_LEVEL, h264Level);
 
     // Ask not to put SPS and PPS into separate bitstream buffers.

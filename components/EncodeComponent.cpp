@@ -704,9 +704,15 @@ bool EncodeComponent::updateEncodingParameters() {
 
     C2Config::profile_t outputProfile = mInterface->getOutputProfile();
     if (isH264Profile(outputProfile)) {
-        C2Config::level_t outputLevel = mInterface->getOutputLevel();
+        // Clamp dynamic framerate to the highest supported H.264 level for this resolution rather
+        // than the initial configured level, so real-time 60/120 fps streams that omit frame-rate
+        // are not capped at 30 fps while still bounding extreme timestamp spikes (b/362902868).
         ui::Size inputSize = mInterface->getInputVisibleSize();
-        mMaxFramerate = maxFramerateForLevelH264(outputLevel, inputSize);
+        C2Config::level_t maxLevel =
+                std::max(mInterface->getOutputLevel(), C2Config::LEVEL_AVC_5_1);
+        mMaxFramerate = std::min(maxFramerateForLevelH264(maxLevel, inputSize), 240u);
+    } else {
+        mMaxFramerate = 240u;
     }
 
     return true;
