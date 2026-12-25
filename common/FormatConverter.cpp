@@ -9,9 +9,15 @@
 #include <v4l2_codec2/common/FormatConverter.h>
 
 #include <inttypes.h>
+#include <pthread.h>
 
+#include <algorithm>
+#include <condition_variable>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include <C2AllocatorGralloc.h>
 #include <C2PlatformSupport.h>
@@ -29,6 +35,13 @@ using android::hardware::graphics::common::V1_0::BufferUsage;
 namespace android {
 
 namespace {
+// Smaller frames are converted on the calling thread only.
+constexpr int kMinSlicedArea = 640 * 480;
+// The number of threads that convert a frame, including the calling one.
+constexpr size_t kConvertThreads = 3;
+// More slices than threads, so that a thread on a fast core does more of the work.
+constexpr int kSlicesPerFrame = 8;
+
 // The constant expression of mapping the pixel format conversion pair (src, dst) to a unique
 // integer.
 constexpr int convertMap(VideoPixelFormat src, VideoPixelFormat dst) {
@@ -53,6 +66,73 @@ void copyPlaneByPixel(const uint8_t* src, int srcStride, int srcColInc, uint8_t*
 }
 
 }  // namespace
+
+class FormatConverter::SliceThreads {
+public:
+    // The new threads inherit the priority of the calling thread.
+    explicit SliceThreads(size_t count) {
+        for (size_t i = 0; i < count; i++) {
+            mThreads.emplace_back([this] { threadLoop(); });
+            pthread_setname_np(mThreads.back().native_handle(), "FormatConverter");
+        }
+    }
+
+    ~SliceThreads() {
+        {
+            std::lock_guard<std::mutex> lock(mLock);
+            mExit = true;
+        }
+        mWorkCondition.notify_all();
+        for (auto& thread : mThreads) thread.join();
+    }
+
+    // Call |convert| for the slices 0 to |count| - 1, returns when all of them are done.
+    void run(int count, const std::function<void(int)>& convert) {
+        std::unique_lock<std::mutex> lock(mLock);
+        mConvert = &convert;
+        mNextSlice = 0;
+        mSliceCount = count;
+        mUnfinished = count;
+        mWorkCondition.notify_all();
+        convertSlices(lock);
+        mDoneCondition.wait(lock, [this] { return mUnfinished == 0; });
+    }
+
+private:
+    void threadLoop() {
+        std::unique_lock<std::mutex> lock(mLock);
+        while (true) {
+            mWorkCondition.wait(lock, [this] { return mExit || mNextSlice < mSliceCount; });
+            if (mExit) return;
+            convertSlices(lock);
+        }
+    }
+
+    void convertSlices(std::unique_lock<std::mutex>& lock) {
+        while (mNextSlice < mSliceCount) {
+            const int slice = mNextSlice++;
+            const auto& convert = *mConvert;
+            lock.unlock();
+            convert(slice);
+            lock.lock();
+            if (--mUnfinished == 0) mDoneCondition.notify_one();
+        }
+    }
+
+    std::vector<std::thread> mThreads;
+    std::mutex mLock;
+    std::condition_variable mWorkCondition;
+    std::condition_variable mDoneCondition;
+    const std::function<void(int)>* mConvert = nullptr;
+    int mNextSlice = 0;
+    int mSliceCount = 0;
+    int mUnfinished = 0;
+    bool mExit = false;
+};
+
+FormatConverter::FormatConverter() = default;
+
+FormatConverter::~FormatConverter() = default;
 
 ImplDefinedToRGBXMap::ImplDefinedToRGBXMap(sp<GraphicBuffer> buf, uint8_t* addr, int rowInc)
       : mBuffer(std::move(buf)), mAddr(addr), mRowInc(rowInc) {}
@@ -121,11 +201,6 @@ c2_status_t FormatConverter::initialize(VideoPixelFormat outFormat, const ui::Si
     mVisibleSize = visibleSize;
     mCodedSize = codedSize;
 
-    mTempPlaneU =
-            std::unique_ptr<uint8_t[]>(new uint8_t[mVisibleSize.width * mVisibleSize.height / 4]);
-    mTempPlaneV =
-            std::unique_ptr<uint8_t[]>(new uint8_t[mVisibleSize.width * mVisibleSize.height / 4]);
-
     // Allocate graphic blocks for format conversion.
     uint32_t requested_buffer_count = std::max(1u, inputCount);
     c2_status_t status = allocateBuffers(requested_buffer_count);
@@ -175,6 +250,28 @@ c2_status_t FormatConverter::allocateBuffers(uint32_t count) {
     }
 
     return C2_OK;
+}
+
+void FormatConverter::convertABGRToNV12(const uint8_t* src, int srcStride, uint8_t* dstY,
+                                        int dstStrideY, uint8_t* dstUV, int dstStrideUV) {
+    const int width = mVisibleSize.width;
+    const int height = mVisibleSize.height;
+    if (width * height < kMinSlicedArea) {
+        libyuv::ABGRToNV12(src, srcStride, dstY, dstStrideY, dstUV, dstStrideUV, width, height);
+        return;
+    }
+
+    // Two rows share a row of chroma, so each slice starts at an even one.
+    const int sliceHeight = ((height + kSlicesPerFrame - 1) / kSlicesPerFrame + 1) & ~1;
+    const int sliceCount = (height + sliceHeight - 1) / sliceHeight;
+    if (!mSliceThreads) mSliceThreads = std::make_unique<SliceThreads>(kConvertThreads - 1);
+    mSliceThreads->run(sliceCount, [=](int slice) {
+        const int row = slice * sliceHeight;
+        libyuv::ABGRToNV12(src + static_cast<ptrdiff_t>(row) * srcStride, srcStride,
+                           dstY + static_cast<ptrdiff_t>(row) * dstStrideY, dstStrideY,
+                           dstUV + static_cast<ptrdiff_t>(row / 2) * dstStrideUV, dstStrideUV,
+                           width, std::min(sliceHeight, height - row));
+    });
 }
 
 c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
@@ -296,19 +393,9 @@ c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
             libyuv::ABGRToI420(srcRGB, srcStrideRGB, dstY, dstStrideY, dstU, dstStrideU, dstV,
                                dstStrideV, mVisibleSize.width, mVisibleSize.height);
             break;
-        case convertMap(VideoPixelFormat::ABGR, VideoPixelFormat::NV12): {
-            // There is no libyuv function to convert ABGR to NV12. Therefore, we first convert to
-            // I420 on dst-Y plane and temporary U/V plane. Then we copy U and V pixels from
-            // temporary planes to dst-UV interleavedly.
-            const int tempStride = mVisibleSize.width / 2;
-            libyuv::ABGRToI420(srcRGB, srcStrideRGB, dstY, dstStrideY, mTempPlaneU.get(),
-                               tempStride, mTempPlaneV.get(), tempStride, mVisibleSize.width,
-                               mVisibleSize.height);
-            libyuv::MergeUVPlane(mTempPlaneU.get(), tempStride, mTempPlaneV.get(), tempStride,
-                                 dstUV, dstStrideUV, mVisibleSize.width / 2,
-                                 mVisibleSize.height / 2);
+        case convertMap(VideoPixelFormat::ABGR, VideoPixelFormat::NV12):
+            convertABGRToNV12(srcRGB, srcStrideRGB, dstY, dstStrideY, dstUV, dstStrideUV);
             break;
-        }
         default:
             ALOGE("Unsupported pixel format conversion from %s to %s",
                   videoPixelFormatToString(inputFormat).c_str(),

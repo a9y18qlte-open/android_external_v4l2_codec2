@@ -44,7 +44,7 @@ private:
 
 class FormatConverter {
 public:
-    ~FormatConverter() = default;
+    ~FormatConverter();
 
     FormatConverter(const FormatConverter&) = delete;
     FormatConverter& operator=(const FormatConverter&) = delete;
@@ -86,7 +86,10 @@ private:
         uint64_t mAssociatedFrameIndex = kNoFrameAssociated;
     };
 
-    FormatConverter() = default;
+    // Threads that convert the slices of a frame in parallel.
+    class SliceThreads;
+
+    FormatConverter();
 
     // Initialize format converter. This pre-allocates a set of graphic blocks with |codedSize| and
     // |outFormat| for format conversion. This function should be called prior to other functions.
@@ -96,15 +99,17 @@ private:
     // Allocate a set of graphic blocks with |mCodedSize| and |mOutFormat| for format conversion.
     c2_status_t allocateBuffers(uint32_t count);
 
+    // Convert an ABGR frame to NV12, in parallel slices if it is large enough.
+    void convertABGRToNV12(const uint8_t* src, int srcStride, uint8_t* dstY, int dstStrideY,
+                           uint8_t* dstUV, int dstStrideUV);
+
     // The array of block entries.
     std::vector<std::unique_ptr<BlockEntry>> mGraphicBlocks;
     // The queue of recording the raw pointers of available graphic blocks. The consumed block will
     // be popped on convertBlock(), and returned block will be pushed on returnBlock().
     std::queue<BlockEntry*> mAvailableQueue;
-    // The temporary U/V plane memory allocation for ABGR to NV12 conversion. They should be
-    // allocated on initialize().
-    std::unique_ptr<uint8_t[]> mTempPlaneU;
-    std::unique_ptr<uint8_t[]> mTempPlaneV;
+    // Started by the first frame that needs them, and kept for the ones after it.
+    std::unique_ptr<SliceThreads> mSliceThreads;
 
     // The output pixel format.
     VideoPixelFormat mOutFormat = VideoPixelFormat::UNKNOWN;
