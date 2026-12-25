@@ -25,6 +25,9 @@ public:
     // Number of buffers on component delays.
     static constexpr size_t kInputBufferCount = 2;
     static constexpr size_t kOutputBufferCount = 2;
+    // Number of buffers for converted frames. More than the device works on at a time, so that
+    // frames are converted while it is busy.
+    static constexpr size_t kConvertBufferCount = 4;
     static constexpr VideoPixelFormat kInputPixelFormat = VideoPixelFormat::NV12;
 
     // The peak bitrate in function of the target bitrate, used when the bitrate mode is VBR.

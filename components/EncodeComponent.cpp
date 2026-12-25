@@ -482,7 +482,7 @@ void EncodeComponent::queueTask(std::unique_ptr<C2Work> work) {
                   videoPixelFormatToString(mEncoder->inputFormat()).c_str());
             mInputFormatConverter =
                     FormatConverter::create(mEncoder->inputFormat(), mEncoder->visibleSize(),
-                                            VideoEncoder::kInputBufferCount, mEncoder->codedSize());
+                                            VideoEncoder::kConvertBufferCount, mEncoder->codedSize());
             if (!mInputFormatConverter) {
                 ALOGE("Failed to created input format convertor");
                 reportError(C2_CORRUPTED);
